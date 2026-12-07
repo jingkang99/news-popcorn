@@ -1,0 +1,30 @@
+/**
+ * TrailBase `news` records (see news_read_schema.json).
+ * Only `id`, `idns`, `pubs`, `pubt`, `news` are guaranteed by the schema;
+ * the rest are nullable extras.
+ */
+export interface NewsRecord {
+  /** integer primary key, insertion order */
+  id: number;
+  idns: string;
+  /** publisher name, e.g. "benzinga" */
+  pubs: string;
+  /** publish time, "YYYY-MM-DD HH:MM:SS" (lexicographic = chronological) */
+  pubt: string;
+  /** headline text — the only column displayed for now */
+  news: string;
+  link?: string | null;
+  baro?: string | null;
+  keyw?: string | null;
+  ners?: string | null;
+}
+
+/**
+ * GET /api/records/v1/news response.
+ * Pagination is cursor-based: `cursor` is the argument for the NEXT page
+ * request (empty/null when there is nothing more).
+ */
+export interface NewsPageResponse {
+  cursor: string | null;
+  records: NewsRecord[];
+}

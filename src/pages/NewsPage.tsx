@@ -1,0 +1,363 @@
+/**
+ * Financial news headline list (TrailBase Records API, `news` table).
+ *
+ * Pagination is cursor-based: each response carries the cursor for the
+ * NEXT page. The server has no page numbers and no backward cursor, so
+ * we keep a stack of cursors — cursors[i] is the cursor that fetches
+ * page i (cursors[0] = '' for the first page). That makes
+ * Previous / Next / First all work.
+ *
+ * Order: server default is newest-first (id DESC); we rely on it.
+ *
+ * Note: the list response exposes no total row count, so the pager
+ * shows "Page N" without "of M".
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { listNews } from '../api/news';
+import { useAuth } from '../hooks/useAuth';
+import { AuthError, type AuthTokens } from '../types/auth';
+import type { NewsRecord } from '../types/news';
+import { isMockMode } from '../utils/devMock';
+import { translateList } from '../utils/translate';
+
+const PAGE_SIZES = [10, 20, 50, 100] as const;
+
+const MOCK_RECORDS: NewsRecord[] = [
+  { id: 2921, idns: 'b63903072', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Elon Musk Just Put a One-Week Clock on His SpaceX Giveaway: Be Sure to Claim Your Childs Account' },
+  { id: 2920, idns: 'b63903093', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Vindication’: Elon Musk Reacts as Todd Blanche Finds No Evidence’ Nvidia Broke Criminal Law' },
+  { id: 2919, idns: 'b63903143', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Is Your Debit Card Safe From Fraud? Thieves Charged $30K to Dave Ramseys Wifes Card' },
+  { id: 2918, idns: 'b63903194', pubs: 'benzinga', pubt: '2026-12-06 21:06:33', news: 'Trumps Arch Could Be Paid for With TikTok Settlement Money and DOJ Says Its a Public Gift' },
+  { id: 2917, idns: 'b63903211', pubs: 'benzinga', pubt: '2026-12-06 20:58:12', news: 'Fed Minutes Signal Patience on Rate Cuts as Inflation Cools Toward 2.4 Percent' },
+  { id: 2916, idns: 'b63903245', pubs: 'benzinga', pubt: '2026-12-06 20:51:47', news: 'Oil Slips Below 68 Dollars on Surprising Inventory Build, Trimmers Watch Closely' },
+];
+
+export function NewsPage() {
+  const { user, logout, refreshSession, tokens } = useAuth();
+
+  const [pageSize, setPageSize] = useState<number>(20);
+  const [page, setPage] = useState(0);
+  const [items, setItems] = useState<NewsRecord[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [hasNext, setHasNext] = useState(false);
+
+  /** Simplified-Chinese translation toggle for the headlines */
+  const [zh, setZh] = useState(false);
+  const [zhTexts, setZhTexts] = useState<string[] | null>(null);
+  const [translating, setTranslating] = useState(false);
+  const [translateError, setTranslateError] = useState<string | null>(null);
+  /** guards against out-of-order translation results */
+  const translateReqRef = useRef(0);
+  /** debounce: iOS WebKit can report one physical tap as two clicks;
+      a second toggle within 400ms would flip zh back and abort the
+      perceived "flash then nothing" behavior */
+  const lastToggleRef = useRef(0);
+
+  function toggleZh() {
+    const now = Date.now();
+    if (now - lastToggleRef.current < 400) return;
+    lastToggleRef.current = now;
+    setZh((v) => !v);
+  }
+
+  /** cursors[i] = cursor used to fetch page i; '' for the first page */
+  const cursorsRef = useRef<string[]>(['']);
+  /** token mirror so the fetch callback never sees a stale closure */
+  const tokensRef = useRef<AuthTokens | null>(tokens);
+  tokensRef.current = tokens;
+  const loadRef = useRef<(pageIndex: number, size: number) => void>(() => {});
+
+  const load = useCallback(
+    async (pageIndex: number, size: number) => {
+      const active = tokensRef.current;
+      if (!active) return;
+      setLoading(true);
+      setError(null);
+
+      const cursor = cursorsRef.current[pageIndex] ?? '';
+      const fetchOnce = (t: AuthTokens) => listNews({ limit: size, cursor }, t.authToken);
+
+      try {
+        let data;
+        try {
+          data = await fetchOnce(active);
+        } catch (err) {
+          // JWT expired (short-lived by design): refresh once and retry
+          if (err instanceof AuthError && err.status === 401) {
+            const fresh = await refreshSession();
+            data = await fetchOnce(fresh);
+          } else {
+            throw err;
+          }
+        }
+        cursorsRef.current = [
+          ...cursorsRef.current.slice(0, pageIndex + 1),
+          data.cursor ?? '',
+        ];
+        setItems(data.records);
+        setHasNext(data.records.length >= size && Boolean(data.cursor));
+        setPage(pageIndex);
+      } catch (err) {
+        setError(err instanceof AuthError ? err.message : 'Something went wrong. Please try again.');
+        setItems([]);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [refreshSession],
+  );
+  loadRef.current = load;
+
+  // Load the first page on mount and whenever the page size changes.
+  // loadRef avoids re-running this effect when the token refreshes.
+  useEffect(() => {
+    if (isMockMode()) {
+      setItems(MOCK_RECORDS);
+      setHasNext(false);
+      setLoading(false);
+      return;
+    }
+    cursorsRef.current = [''];
+    loadRef.current(0, pageSize);
+  }, [pageSize]);
+
+  // Keep headlines translated while the toggle is on; re-run on page
+  // changes (cached originals resolve instantly).
+  useEffect(() => {
+    if (!zh) {
+      setZhTexts(null);
+      setTranslateError(null);
+      return;
+    }
+    if (!items || items.length === 0) {
+      setZhTexts([]);
+      return;
+    }
+    const reqId = ++translateReqRef.current;
+    // Hard timeout: a hanging request must never freeze the busy state
+    // (which would leave the toggle button stuck disabled).
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 8000);
+
+    setZhTexts(null);
+    setTranslating(true);
+    setTranslateError(null);
+    translateList(items.map((item) => item.news), controller.signal)
+      .then((res) => {
+        if (translateReqRef.current === reqId) setZhTexts(res);
+      })
+      .catch((err: unknown) => {
+        if (translateReqRef.current !== reqId) return;
+        if ((err as Error)?.name === 'AbortError') {
+          // cleanup aborts (toggle off / StrictMode) are silent;
+          // a timeout abort surfaces as an error
+          if (timedOut) {
+            setTranslateError('Translation timed out. Please try again.');
+            setZh(false);
+          }
+          return;
+        }
+        setTranslateError('Translation failed. Please try again.');
+        setZh(false);
+      })
+      .finally(() => {
+        if (translateReqRef.current === reqId) setTranslating(false);
+      });
+
+    // NOTE: cleanup deliberately does NOT abort the in-flight fetch —
+    // aborting on toggle-off killed translations when iOS double-fired
+    // the tap. The reqId guard ignores stale results and the 8s timeout
+    // still caps a hanging request; completed results stay cached.
+    return () => clearTimeout(timer);
+  }, [zh, items]);
+
+  function goFirst() {
+    cursorsRef.current = [''];
+    void load(0, pageSize);
+  }
+  function goPrev() {
+    if (page > 0) void load(page - 1, pageSize);
+  }
+  function goNext() {
+    if (hasNext) void load(page + 1, pageSize);
+  }
+
+  return (
+    <div className="flex h-dvh flex-col overflow-hidden px-4 py-4 sm:px-6 sm:py-6">
+      {/* Top bar: brand left, account right — one line.
+          max-w-5xl keeps wide desktop windows reasonable; iPad/phone
+          are narrower than the cap so they stay full-bleed. */}
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-3 px-2">
+        <h1 className="font-display whitespace-nowrap text-xl uppercase tracking-wide text-[#374151] sm:text-3xl">
+          JK Popcorn
+        </h1>
+        <div className="flex items-center gap-2">
+          {user && (
+            <span className="hidden max-w-40 truncate text-xs text-[var(--neu-label)] sm:inline">
+              {user.email}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={toggleZh}
+            aria-pressed={zh}
+            aria-label={zh ? 'Show original English headlines' : 'Translate headlines to Simplified Chinese'}
+            title={zh ? 'Show original English' : 'Translate to Simplified Chinese'}
+            className={`neu-chip inline-flex h-10 items-center gap-1.5 px-3 ${zh ? 'neu-chip-on' : ''}`}
+          >
+            {translating ? (
+              <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" className="hidden h-4 w-4 sm:block" fill="currentColor" aria-hidden="true">
+                <path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z" />
+              </svg>
+            )}
+            {/* Text label inherits .neu-chip typography — same font as Sign Out */}
+            <span>{zh ? 'EN' : '中文'}</span>
+          </button>
+          <button type="button" onClick={logout} className="neu-chip inline-flex h-10 items-center px-4">
+            Sign Out
+          </button>
+        </div>
+      </div>
+
+      {/* Headline list: full width up to the cap; scrolls internally.
+          px/pt reserve room so the first (and every) square's glow and
+          border are not clipped by the scroll container. */}
+      <div className="neu-scroll mx-auto mt-4 w-full max-w-5xl min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-2 pt-3 pb-2">
+          {error && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700"
+            >
+              {error}
+            </div>
+          )}
+
+          {translateError && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700"
+            >
+              {translateError}
+            </div>
+          )}
+
+          {loading && (
+            <div className="flex items-center justify-center gap-2 py-10 text-sm text-[var(--neu-label)]">
+              <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+              </svg>
+              Loading headlines…
+            </div>
+          )}
+
+          {!loading && !error && items?.length === 0 && (
+            <p className="py-10 text-center text-sm text-[var(--neu-label)]">
+              No headlines yet.
+            </p>
+          )}
+
+          {!loading &&
+            items?.map((item, index) => {
+              // First & last row of the page mark the page's time range:
+              // newest (top) and oldest (bottom) publish times.
+              const showTime = index === 0 || index === items.length - 1;
+              return (
+                <article key={item.id} className="neu-item">
+                  <p>
+                    {zh && zhTexts ? (zhTexts[index] ?? item.news) : item.news}
+                    {showTime && (
+                      <span className="ml-2 whitespace-nowrap text-xs text-indigo-600">
+                        {item.pubt}
+                      </span>
+                    )}
+                  </p>
+                </article>
+              );
+            })}
+        </div>
+
+        {/* Pager: one row — icon controls left, page-size select right */}
+        <div className="mx-auto mt-3 flex w-full max-w-5xl flex-nowrap items-center justify-between gap-2 px-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className="neu-icon-btn"
+              disabled={page === 0 || loading}
+              onClick={goFirst}
+              aria-label="First page"
+            >
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M11 17l-5-5 5-5" />
+                <path d="M18 17l-5-5 5-5" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="neu-icon-btn"
+              disabled={page === 0 || loading}
+              onClick={goPrev}
+              aria-label="Previous page"
+            >
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M15 18l-6-6 6-6" />
+              </svg>
+            </button>
+            <span className="min-w-12 text-center text-xs text-[var(--neu-label)]">
+              Page {page + 1}
+            </span>
+            <button
+              type="button"
+              className="neu-icon-btn"
+              disabled={!hasNext || loading}
+              onClick={goNext}
+              aria-label="Next page"
+            >
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+            </button>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-[var(--neu-label)]">
+            <span className="hidden sm:inline">Per page</span>
+            <span className="relative inline-flex">
+              <select
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="neu-select"
+                aria-label="Headlines per page"
+              >
+                {PAGE_SIZES.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+              <svg
+                className="pointer-events-none absolute right-3 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--neu-label)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </span>
+          </label>
+        </div>
+    </div>
+  );
+}

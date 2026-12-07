@@ -1,0 +1,350 @@
+@import "tailwindcss";
+
+/* Blackletter display face for the page title (self-hosted via
+   @fontsource/unifrakturmaguntia, OFL license). */
+@theme {
+  --font-display: "UnifrakturMaguntia", ui-serif, Georgia, serif;
+}
+
+/* ============================================================
+   Neumorphism design tokens — derived from the reference card.
+   Soft UI: surfaces share the background color and are
+   separated only by paired light/dark shadows.
+   ============================================================ */
+:root {
+  --neu-bg: #e9edf2;
+  --neu-dark: rgba(166, 180, 200, 0.6);
+  --neu-light: rgba(255, 255, 255, 0.92);
+  --neu-text: #4b5563;
+  /* WCAG AA: #4b5563 on --neu-bg = 6.4:1 (was #6b7280 = 4.11:1) */
+  --neu-label: #4b5563;
+  --neu-placeholder: #9ca3af;
+  --neu-btn: #6b7280;
+  --neu-btn-hover: #5d6470;
+}
+
+body {
+  background: var(--neu-bg);
+  /* CJK-capable sans stack so translated (zh-CN) text renders in the
+     same sans family as the rest of the UI, not a serif fallback */
+  font-family:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+}
+
+/* Touch ergonomics (iPad/iOS): kill the double-tap-zoom delay that can
+   swallow taps, the tap-highlight flash, and press-and-hold selection
+   callouts on interactive controls */
+button,
+select,
+label {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.neu-chip,
+.neu-icon-btn,
+.neu-btn,
+.neu-seg-item {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Mobile: lock the page — no page scroll, no rubber-band bounce,
+   no pull-to-refresh. The auth card scrolls internally only if the
+   viewport is too short for it (overscroll-contain stops chaining). */
+html {
+  height: 100%;
+  overscroll-behavior-y: none;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  overflow: hidden;
+}
+
+/* Raised card */
+.neu-card {
+  background: var(--neu-bg);
+  border-radius: 2rem;
+  box-shadow:
+    16px 16px 32px var(--neu-dark),
+    -16px -16px 32px var(--neu-light);
+}
+
+/* Pressed (inset) pill input */
+.neu-input {
+  width: 100%;
+  border: none;
+  border-radius: 9999px;
+  background: var(--neu-bg);
+  color: var(--neu-text);
+  padding: 0.7rem 1.25rem;
+  font-size: 0.875rem;
+  box-shadow:
+    inset 5px 5px 10px var(--neu-dark),
+    inset -5px -5px 10px var(--neu-light);
+  outline: none;
+  transition: box-shadow 0.15s ease;
+}
+.neu-input::placeholder {
+  color: var(--neu-placeholder);
+}
+.neu-input:focus {
+  box-shadow:
+    inset 5px 5px 10px var(--neu-dark),
+    inset -5px -5px 10px var(--neu-light),
+    0 0 0 2px rgba(107, 114, 128, 0.25);
+}
+.neu-input[aria-invalid='true'] {
+  box-shadow:
+    inset 5px 5px 10px var(--neu-dark),
+    inset -5px -5px 10px var(--neu-light),
+    0 0 0 2px rgba(220, 38, 38, 0.35);
+}
+
+/* Primary pill button (dark gray, raised) */
+.neu-btn {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border: none;
+  border-radius: 9999px;
+  background: var(--neu-btn);
+  color: #fff;
+  padding: 0.8rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  box-shadow:
+    8px 8px 16px var(--neu-dark),
+    -8px -8px 16px var(--neu-light);
+  transition:
+    background 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.05s ease;
+}
+.neu-btn:hover:not(:disabled) {
+  background: var(--neu-btn-hover);
+}
+.neu-btn:active:not(:disabled) {
+  transform: scale(0.99);
+}
+.neu-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Circular social button (white, raised) */
+.neu-circle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  border: none;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #f4f6f9, #dfe4ea);
+  color: #1f2937;
+  cursor: pointer;
+  box-shadow:
+    6px 6px 12px var(--neu-dark),
+    -6px -6px 12px var(--neu-light);
+  transition:
+    box-shadow 0.15s ease,
+    transform 0.1s ease;
+}
+.neu-circle:hover {
+  transform: translateY(-1px);
+}
+.neu-circle:active {
+  transform: none;
+  box-shadow:
+    inset 4px 4px 8px var(--neu-dark),
+    inset -4px -4px 8px var(--neu-light);
+}
+
+/* Hide the visible scrollbar but keep the area scrollable
+   (mouse wheel / trackpad / touch still work) */
+.neu-scroll {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* legacy Edge/IE */
+}
+.neu-scroll::-webkit-scrollbar {
+  display: none; /* Chrome / Safari / new Edge */
+}
+
+/* News headline row: flat square, shadow bottom-right only —
+   no top-left highlight (it read as a white frame on the corner) */
+/* News square: reference alert-box style — flat fill, thin light border,
+   white glow along the top edge, soft shadow below */
+.neu-item {
+  background: var(--neu-bg);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 0.625rem;
+  padding: 0.85rem 1.2rem;
+  color: #374151;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  box-shadow:
+    0 -5px 12px rgba(255, 255, 255, 0.9),
+    0 4px 10px rgba(166, 180, 200, 0.4);
+}
+
+/* Small pill control (pagination buttons, sign out) */
+.neu-chip {
+  border: none;
+  border-radius: 9999px;
+  background: var(--neu-bg);
+  color: var(--neu-label);
+  padding: 0.45rem 1rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow:
+    4px 4px 8px var(--neu-dark),
+    -4px -4px 8px var(--neu-light);
+  transition:
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.neu-chip:hover:not(:disabled) {
+  color: #374151;
+}
+.neu-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow:
+    inset 3px 3px 6px var(--neu-dark),
+    inset -3px -3px 6px var(--neu-light);
+}
+/* Active toggle state (e.g. translation on): pressed-in look */
+.neu-chip-on {
+  color: #374151;
+  box-shadow:
+    inset 3px 3px 6px var(--neu-dark),
+    inset -3px -3px 6px var(--neu-light);
+}
+
+/* Square icon button (pager controls) */
+.neu-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border: none;
+  border-radius: 0.6rem;
+  background: var(--neu-bg);
+  color: #4b5563;
+  cursor: pointer;
+  box-shadow:
+    3px 3px 6px var(--neu-dark),
+    -3px -3px 6px var(--neu-light);
+  transition:
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.neu-icon-btn:hover:not(:disabled) {
+  color: #1f2937;
+}
+.neu-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow:
+    inset 2px 2px 4px var(--neu-dark),
+    inset -2px -2px 4px var(--neu-light);
+}
+
+/* Select styled like the inset inputs */
+.neu-select {
+  appearance: none;
+  border: none;
+  border-radius: 9999px;
+  background: var(--neu-bg);
+  color: var(--neu-text);
+  padding: 0.4rem 2rem 0.4rem 1rem;
+  font-size: 0.8rem;
+  box-shadow:
+    inset 4px 4px 8px var(--neu-dark),
+    inset -4px -4px 8px var(--neu-light);
+  outline: none;
+  cursor: pointer;
+}
+
+/* Segmented tab control (inset track, raised active pill) */
+.neu-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+  border-radius: 9999px;
+  padding: 0.3rem;
+  background: var(--neu-bg);
+  box-shadow:
+    inset 4px 4px 8px var(--neu-dark),
+    inset -4px -4px 8px var(--neu-light);
+}
+.neu-seg-item {
+  border: none;
+  border-radius: 9999px;
+  padding: 0.45rem 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--neu-label);
+  background: transparent;
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.neu-seg-item[data-active='true'] {
+  color: #374151;
+  background: var(--neu-bg);
+  box-shadow:
+    3px 3px 6px var(--neu-dark),
+    -3px -3px 6px var(--neu-light);
+}
+
+/* Neumorphic checkbox: raised white box + dark check when checked */
+.neu-check {
+  position: relative;
+  display: inline-flex;
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+  border-radius: 0.375rem;
+  background: var(--neu-bg);
+  box-shadow:
+    inset 3px 3px 6px var(--neu-dark),
+    inset -3px -3px 6px var(--neu-light);
+  transition: box-shadow 0.15s ease;
+}
+.neu-check svg {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: #374151;
+  opacity: 0;
+  transition: opacity 0.1s ease;
+}
+input.peer:checked + .neu-check {
+  box-shadow:
+    3px 3px 6px var(--neu-dark),
+    -3px -3px 6px var(--neu-light);
+}
+input.peer:checked + .neu-check svg {
+  opacity: 1;
+}
+/* Keyboard focus visibility for the hidden checkbox input */
+input.peer:focus-visible + .neu-check {
+  box-shadow:
+    3px 3px 6px var(--neu-dark),
+    -3px -3px 6px var(--neu-light),
+    0 0 0 2px rgba(75, 85, 99, 0.45);
+}
