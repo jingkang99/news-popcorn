@@ -9,7 +9,7 @@
  *    response to get the following page
  */
 import { apiFetch } from './client';
-import type { NewsPageResponse } from '../types/news';
+import type { NewsCountResponse, NewsPageResponse } from '../types/news';
 
 export interface ListNewsParams {
   limit: number;
@@ -24,4 +24,15 @@ export async function listNews(
   const qs = new URLSearchParams({ limit: String(params.limit) });
   if (params.cursor) qs.set('cursor', params.cursor);
   return apiFetch<NewsPageResponse>(`/api/records/v1/news?${qs.toString()}`, { token });
+}
+
+/**
+ * Total row count. The list endpoint exposes no total (cursor pagination),
+ * but `?count=true&limit=0` returns { total_count } — verified live 2026-12.
+ */
+export async function countNews(token: string | null): Promise<number> {
+  const data = await apiFetch<NewsCountResponse>('/api/records/v1/news?count=true&limit=0', {
+    token,
+  });
+  return data.total_count;
 }

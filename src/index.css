@@ -232,6 +232,38 @@ body {
     inset -3px -3px 6px var(--neu-light);
 }
 
+/* Circular icon button (top bar): fixed 40px round target;
+   pressed / aria-pressed states press inward without resizing */
+.neu-round-btn {
+  display: inline-flex;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 9999px;
+  background: var(--neu-bg);
+  color: #4b5563;
+  cursor: pointer;
+  box-shadow:
+    3px 3px 6px var(--neu-dark),
+    -3px -3px 6px var(--neu-light);
+  transition:
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.neu-round-btn:hover:not(:disabled) {
+  color: #1f2937;
+}
+.neu-round-btn:active:not(:disabled),
+.neu-round-btn[aria-pressed='true'] {
+  color: #374151;
+  box-shadow:
+    inset 3px 3px 6px var(--neu-dark),
+    inset -3px -3px 6px var(--neu-light);
+}
+
 /* Square icon button (pager controls) */
 .neu-icon-btn {
   display: inline-flex;

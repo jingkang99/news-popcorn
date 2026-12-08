@@ -28,3 +28,9 @@ export interface NewsPageResponse {
   cursor: string | null;
   records: NewsRecord[];
 }
+
+/** Response of GET /api/records/v1/news?count=true&limit=0 (verified live) */
+export interface NewsCountResponse {
+  total_count: number;
+  records: NewsRecord[];
+}

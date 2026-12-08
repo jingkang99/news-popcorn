@@ -13,7 +13,7 @@
  * shows "Page N" without "of M".
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listNews } from '../api/news';
+import { countNews, listNews } from '../api/news';
 import { useAuth } from '../hooks/useAuth';
 import { AuthError, type AuthTokens } from '../types/auth';
 import type { NewsRecord } from '../types/news';
@@ -40,6 +40,8 @@ export function NewsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [hasNext, setHasNext] = useState(false);
+  /** total row count for the pager ("of M"); fetched once per login */
+  const [total, setTotal] = useState<number | null>(null);
 
   /** Simplified-Chinese translation toggle for the headlines */
   const [zh, setZh] = useState(false);
@@ -115,11 +117,39 @@ export function NewsPage() {
       setItems(MOCK_RECORDS);
       setHasNext(false);
       setLoading(false);
+      setTotal(2866);
       return;
     }
     cursorsRef.current = [''];
     loadRef.current(0, pageSize);
   }, [pageSize]);
+
+  // Total count: fetched once per login (mount). Purely cosmetic —
+  // failures leave the pager without the "of M" suffix.
+  const fetchCount = useCallback(async () => {
+    const active = tokensRef.current;
+    if (!active) return;
+    try {
+      let n: number;
+      try {
+        n = await countNews(active.authToken);
+      } catch (err) {
+        if (err instanceof AuthError && err.status === 401) {
+          const fresh = await refreshSession();
+          n = await countNews(fresh.authToken);
+        } else {
+          throw err;
+        }
+      }
+      setTotal(n);
+    } catch {
+      // keep total null; pager degrades gracefully
+    }
+  }, [refreshSession]);
+
+  useEffect(() => {
+    void fetchCount();
+  }, [fetchCount]);
 
   // Keep headlines translated while the toggle is on; re-run on page
   // changes (cached originals resolve instantly).
@@ -180,6 +210,8 @@ export function NewsPage() {
     return () => clearTimeout(timer);
   }, [zh, items]);
 
+  const totalPages = total !== null ? Math.max(1, Math.ceil(total / pageSize)) : 0;
+
   function goFirst() {
     cursorsRef.current = [''];
     void load(0, pageSize);
@@ -212,23 +244,29 @@ export function NewsPage() {
             aria-pressed={zh}
             aria-label={zh ? 'Show original English headlines' : 'Translate headlines to Simplified Chinese'}
             title={zh ? 'Show original English' : 'Translate to Simplified Chinese'}
-            className={`neu-chip inline-flex h-10 items-center gap-1.5 px-3 ${zh ? 'neu-chip-on' : ''}`}
+            className="neu-round-btn"
           >
             {translating ? (
-              <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <svg className="h-5 w-5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
               </svg>
             ) : (
-              <svg viewBox="0 0 24 24" className="hidden h-4 w-4 sm:block" fill="currentColor" aria-hidden="true">
+              <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden="true">
                 <path d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z" />
               </svg>
             )}
-            {/* Text label inherits .neu-chip typography — same font as Sign Out */}
-            <span>{zh ? 'EN' : '中文'}</span>
           </button>
-          <button type="button" onClick={logout} className="neu-chip inline-flex h-10 items-center px-4">
-            Sign Out
+          <button
+            type="button"
+            onClick={logout}
+            aria-label="Sign out"
+            title="Sign out"
+            className="neu-round-btn"
+          >
+            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden="true">
+              <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z" />
+            </svg>
           </button>
         </div>
       </div>
@@ -317,8 +355,9 @@ export function NewsPage() {
                 <path d="M15 18l-6-6 6-6" />
               </svg>
             </button>
-            <span className="min-w-12 text-center text-xs text-[var(--neu-label)]">
+            <span className="whitespace-nowrap text-center text-xs tabular-nums text-[var(--neu-label)]">
               Page {page + 1}
+              {total !== null && totalPages > 0 && ` of ${totalPages}`}
             </span>
             <button
               type="button"
@@ -331,6 +370,12 @@ export function NewsPage() {
                 <path d="M9 6l6 6-6 6" />
               </svg>
             </button>
+            {/* Total sits right of the Next icon */}
+            {total !== null && (
+              <span className="whitespace-nowrap text-center text-xs tabular-nums text-[var(--neu-label)]">
+                Total: {total}
+              </span>
+            )}
           </div>
 
           <label className="flex items-center gap-2 text-xs text-[var(--neu-label)]">
