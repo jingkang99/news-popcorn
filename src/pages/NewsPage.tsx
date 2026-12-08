@@ -224,11 +224,11 @@ export function NewsPage() {
   }
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden px-4 py-4 sm:px-6 sm:py-6">
+    <div className="flex h-dvh flex-col overflow-hidden px-3 py-4 sm:px-6 sm:py-6">
       {/* Top bar: brand left, account right — one line.
           max-w-5xl keeps wide desktop windows reasonable; iPad/phone
           are narrower than the cap so they stay full-bleed. */}
-      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-3 px-2">
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-3">
         <h1 className="font-display whitespace-nowrap text-xl uppercase tracking-wide text-[#374151] sm:text-3xl">
           JK Popcorn
         </h1>
@@ -274,7 +274,10 @@ export function NewsPage() {
       {/* Headline list: full width up to the cap; scrolls internally.
           px/pt reserve room so the first (and every) square's glow and
           border are not clipped by the scroll container. */}
-      <div className="neu-scroll mx-auto mt-4 w-full max-w-5xl min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-2 pt-3 pb-2">
+      {/* pt/pb reserve room for the vertical glow shadows; no horizontal
+          padding needed (shadows have no x-spread), so squares span the
+          full column width and align with the top bar and pager edges */}
+      <div className="neu-scroll mx-auto mt-4 w-full max-w-5xl min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pt-3 pb-2">
           {error && (
             <div
               role="alert"
@@ -330,7 +333,8 @@ export function NewsPage() {
         </div>
 
         {/* Pager: one row — icon controls left, page-size select right */}
-        <div className="mx-auto mt-3 flex w-full max-w-5xl flex-nowrap items-center justify-between gap-2 px-2">
+        {/* Pager edges align with the news squares' edges at every width */}
+        <div className="mx-auto mt-3 flex w-full max-w-5xl flex-nowrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
