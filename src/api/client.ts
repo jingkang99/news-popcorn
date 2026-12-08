@@ -33,7 +33,7 @@ export interface RequestOptions {
 function mapStatus(status: number, body: unknown): { code: AuthErrorCode; message: string } {
   switch (status) {
     case 401:
-      return { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' };
+      return { code: 'INVALID_CREDENTIALS', message: 'Invalid email/username or password' };
     case 409:
       return { code: 'EMAIL_EXISTS', message: 'This email is already registered' };
     case 403: {

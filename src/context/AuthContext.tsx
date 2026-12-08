@@ -82,7 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (input: LoginInput, remember = true) => {
     const fresh = await authApi.login(input);
-    const nextUser: AuthUser = { email: input.email.trim() };
+    const nextUser: AuthUser = { account: input.identity.trim() };
     rememberRef.current = remember;
     if (remember) {
       tokenStore.save(fresh);

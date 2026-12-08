@@ -161,7 +161,12 @@ export function NewsPage() {
           }
           return;
         }
-        setTranslateError('Translation failed. Please try again.');
+        // Surface the real reason (network/CORS/parse) in the banner so
+        // device-specific failures are diagnosable from the UI alone.
+        console.error('[translate] failed:', err);
+        setTranslateError(
+          `Translation failed: ${(err as Error)?.message ?? 'unknown error'}. Please try again.`,
+        );
         setZh(false);
       })
       .finally(() => {
@@ -198,7 +203,7 @@ export function NewsPage() {
         <div className="flex items-center gap-2">
           {user && (
             <span className="hidden max-w-40 truncate text-xs text-[var(--neu-label)] sm:inline">
-              {user.email}
+              {user.account}
             </span>
           )}
           <button

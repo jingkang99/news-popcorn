@@ -11,7 +11,7 @@ import { SubmitButton } from './SubmitButton';
 import { OAuthButtons } from './OAuthButtons';
 import { useAuth } from '../hooks/useAuth';
 import { AuthError } from '../types/auth';
-import { validateEmail, validatePassword } from '../utils/validate';
+import { validateEmailOrUsername, validatePassword } from '../utils/validate';
 
 interface LoginFormProps {
   /** Switch to the forgot-password view */
@@ -20,26 +20,26 @@ interface LoginFormProps {
 
 export function LoginForm({ onForgot }: LoginFormProps) {
   const { login } = useAuth();
-  const [email, setEmail] = useState('');
+  const [identity, setIdentity] = useState('');
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(true);
-  const [touched, setTouched] = useState({ email: false, password: false });
+  const [touched, setTouched] = useState({ identity: false, password: false });
   const [serverError, setServerError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   // Errors update live once the field has been touched
-  const emailError = touched.email ? validateEmail(email) : null;
+  const identityError = touched.identity ? validateEmailOrUsername(identity) : null;
   const passwordError = touched.password ? validatePassword(password) : null;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    setTouched({ email: true, password: true });
+    setTouched({ identity: true, password: true });
     setServerError(null);
-    if (validateEmail(email) || validatePassword(password)) return;
+    if (validateEmailOrUsername(identity) || validatePassword(password)) return;
 
     setLoading(true);
     try {
-      await login({ email: email.trim(), password }, remember);
+      await login({ identity: identity.trim(), password }, remember);
       // On success the AuthContext state changes and App shows the
       // signed-in view automatically.
     } catch (err) {
@@ -61,14 +61,14 @@ export function LoginForm({ onForgot }: LoginFormProps) {
       )}
 
       <Field
-        label="Email"
-        type="email"
-        autoComplete="email"
-        placeholder="you@example.com"
-        value={email}
-        error={emailError}
-        onChange={(e) => setEmail(e.target.value)}
-        onBlur={() => setTouched((t) => ({ ...t, email: true }))}
+        label="Email or Username"
+        type="text"
+        autoComplete="username"
+        placeholder="you@example.com or username"
+        value={identity}
+        error={identityError}
+        onChange={(e) => setIdentity(e.target.value)}
+        onBlur={() => setTouched((t) => ({ ...t, identity: true }))}
       />
 
       <Field

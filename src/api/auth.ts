@@ -50,7 +50,7 @@ export async function login(input: LoginInput): Promise<AuthTokens> {
   const data = await apiFetch<LoginResponse>('/api/auth/v1/login', {
     method: 'POST',
     body: {
-      email_or_username: input.email,
+      email_or_username: input.identity,
       password: input.password,
     },
   });

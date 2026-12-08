@@ -13,22 +13,50 @@ const TARGET = 'zh-CN';
 /** original text → translation, survives page switches */
 const cache = new Map<string, string>();
 
+/** Primary: Google Translate web endpoint (keyless, CORS-open). */
+async function translateViaGoogle(text: string, signal?: AbortSignal): Promise<string> {
+  const qs = new URLSearchParams({ client: 'gtx', sl: 'auto', tl: TARGET, dt: 't', q: text });
+  const res = await fetch(`${ENDPOINT}?${qs.toString()}`, { signal });
+  if (!res.ok) throw new Error(`google ${res.status}`);
+
+  const data = (await res.json()) as [unknown[][] | null];
+  const segments = data[0];
+  if (!Array.isArray(segments)) throw new Error('google: payload not understood');
+
+  // Each segment is [translatedPart, sourcePart, ...]; parts join into the text
+  return segments
+    .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+    .join('');
+}
+
+/**
+ * Fallback: MyMemory (keyless, CORS-open). Free anonymous tier is
+ * ~5k chars/day — fine for headlines, not for bulk use. Kept because
+ * some devices/networks block or fail the Google endpoint.
+ */
+async function translateViaMyMemory(text: string, signal?: AbortSignal): Promise<string> {
+  const qs = new URLSearchParams({ q: text, langpair: `en|${TARGET}` });
+  const res = await fetch(`https://api.mymemory.translated.net/get?${qs.toString()}`, { signal });
+  if (!res.ok) throw new Error(`mymemory ${res.status}`);
+  const data = (await res.json()) as { responseData?: { translatedText?: string } };
+  const out = data.responseData?.translatedText;
+  if (!out) throw new Error('mymemory: payload not understood');
+  return out;
+}
+
 async function translateOne(text: string, signal?: AbortSignal): Promise<string> {
   const hit = cache.get(text);
   if (hit !== undefined) return hit;
 
-  const qs = new URLSearchParams({ client: 'gtx', sl: 'auto', tl: TARGET, dt: 't', q: text });
-  const res = await fetch(`${ENDPOINT}?${qs.toString()}`, { signal });
-  if (!res.ok) throw new Error(`Translation request failed (${res.status})`);
-
-  const data = (await res.json()) as [unknown[][] | null];
-  const segments = data[0];
-  if (!Array.isArray(segments)) throw new Error('Translation payload not understood');
-
-  // Each segment is [translatedPart, sourcePart, ...]; parts join into the text
-  const out = segments
-    .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
-    .join('');
+  let out: string;
+  try {
+    out = await translateViaGoogle(text, signal);
+  } catch (err) {
+    // Abort (timeout / unmount) must not fall through to the fallback
+    if ((err as Error)?.name === 'AbortError') throw err;
+    console.warn('[translate] google failed, trying MyMemory:', err);
+    out = await translateViaMyMemory(text, signal);
+  }
   cache.set(text, out);
   return out;
 }

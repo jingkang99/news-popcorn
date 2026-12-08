@@ -56,7 +56,7 @@ export const tokenStore = {
 export const userStore = {
   load(): AuthUser | null {
     const u = safeRead<AuthUser>(USER_KEY);
-    if (u && typeof u.email === 'string') return u;
+    if (u && typeof u.account === 'string') return u;
     localStorage.removeItem(USER_KEY);
     return null;
   },

@@ -7,9 +7,9 @@
 /** 单页内的 Tab 标识 */
 export type AuthTab = 'login' | 'register' | 'forgot';
 
-/** 登录表单输入 */
+/** 登录表单输入（identity = 邮箱或用户名，TrailBase login 字段为 email_or_username） */
 export interface LoginInput {
-  email: string;
+  identity: string;
   password: string;
 }
 
@@ -30,9 +30,9 @@ export interface AuthTokens {
   csrfToken: string;
 }
 
-/** 存 localStorage 的最小用户信息（登录响应不含用户详情，后续可按需扩展 JWT claims） */
+/** 存 localStorage 的最小用户信息（account = 登录时用的邮箱或用户名） */
 export interface AuthUser {
-  email: string;
+  account: string;
 }
 
 /**

@@ -8,6 +8,25 @@ const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
 export const MIN_PASSWORD_LENGTH = 8;
 
+/** 用户名规则：3 位以上，字母/数字/点/下划线/连字符（对齐 TrailBase 用户名策略） */
+const USERNAME_RE = /^[A-Za-z0-9._-]{3,}$/;
+
+/**
+ * 登录标识校验：含 @ 按邮箱校验，否则按用户名校验。
+ * 返回错误文案，合法返回 null。
+ */
+export function validateEmailOrUsername(value: string): string | null {
+  const v = value.trim();
+  if (!v) return 'Email or username is required';
+  if (v.includes('@')) {
+    return EMAIL_RE.test(v) ? null : 'Invalid email address (e.g. you@example.com)';
+  }
+  if (!USERNAME_RE.test(v)) {
+    return 'Username must be 3+ characters: letters, digits, dots, underscores or hyphens';
+  }
+  return null;
+}
+
 export function validateEmail(value: string): string | null {
   const v = value.trim();
   if (!v) return 'Email is required';
