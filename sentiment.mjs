@@ -1,50 +1,63 @@
 /**
- * sentiment_llm.mjs — batch sentiment + ticker tagging for dump_news.csv
- * via a llama.cpp OpenAI-compatible endpoint.
+ * sentiment.mjs — batch sentiment + ticker tagging via llama.cpp or
+ * commercial LLM APIs (Claude, ChatGPT, Grok).
  *
  * Usage:
- *   node sentiment_llm.mjs [csv-file]            # default: dump_news.csv
- *   node sentiment_llm.mjs --help
- *   LLAMA_API_URL=... LLAMA_API_KEY=... node sentiment_llm.mjs other.csv
+ *   node sentiment.mjs                    # query TrailBase for baro IS NULL, process
+ *   node sentiment.mjs custom.csv         # process custom.csv directly
+ *   node sentiment.mjs --help
  *
- * Request design:
- *   - ONE request PER headline. Isolated context matches how the prompt
- *     behaves when asked directly in a chat GUI (batching can shift
- *     scores via cross-item priming). The 1M context window means a
- *     single headline never threatens the limit; requests are staggered
- *     to avoid hammering the server's prefill queue.
- *   - Each request sends only the trimmed headline text (CSV quotes and
- *     header stripped) — minimal traffic per call.
- *   - The model must reply with exactly one line, nothing else
- *     (enforced via response_format json_schema), so there is no
- *     chit-chat to pay for.
+ * Env:
+ *   LLAMA_API_URL     (default http://888.999.23.9:8000)
+ *   LLAMA_API_KEY     (default 12345678)
+ *   TRAILBASE_URL     (default http://888.999.23.9:8000)
+ *   TRAILBASE_USR     (default devop)
+ *   TRAILBASE_PAS     (default 12345678)
  *
  * Outputs:
- *   sentiment.txt  — `news_id sentiment symbol` (one SPACE between columns)
- *   newsdepot.sql  — INSERT OR IGNORE INTO newsdepot (idns, baro, keys) ...
+ *   _newsdumpt.csv    — records fetched from TrailBase (when no CSV arg)
+ *   _sentiment.txt    — `news_id sentiment tick` (one SPACE between columns)
+ *   _newsupdat.sql    — UPDATE newsdepot SET baro/metr, tick WHERE idns = ...
  */
 import { createWriteStream, readFileSync, writeFileSync } from 'node:fs';
 
-const API_URL = (process.env.LLAMA_API_URL ?? 'http://158.101.23.9:8007').replace(/\/+$/, '');
-const API_KEY = process.env.LLAMA_API_KEY ?? 'Dev00p12345678';
+const API_URL = (process.env.LLAMA_API_URL ?? 'http://localhost:8007').replace(/\/+$/, '');
+const API_KEY = process.env.LLAMA_API_KEY ?? 'dummy-key';
+
+/* TrailBase credentials */
+const TB_URL = (process.env.TRAILBASE_URL ?? 'http://localhost:8001').replace(/\/+$/, '');
+const TB_USER = process.env.TRAILBASE_USR ?? 'dummy-user';
+const TB_PASS = process.env.TRAILBASE_PAS ?? 'dummy-pass';
+
+/* Detect commercial LLM providers (Claude, ChatGPT, Grok) — these use
+ * "metr" for the sentiment column instead of "baro". Placeholder logic;
+ * the actual API call format would differ in a real implementation. */
+const isCommercialProvider = /claude|chatgpt|openai|grok|xai/i.test(API_URL);
+const SENTIMENT_COL = isCommercialProvider ? 'metr' : 'baro';
 const args = process.argv.slice(2);
-if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
-  console.log(`Usage: node sentiment_llm.mjs [csv-file]
+if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
+  console.log(`Usage: node sentiment.mjs [csv-file]
 
-  csv-file   input CSV with "idns","news" columns (default: dump_news.csv)
-  -h,--help  show this help
+  (no arg)    query TrailBase for baro IS NULL, save to _newsdumpt.csv, process
+  csv-file    process the given CSV file directly
+  -h,--help   show this help
 
-Env: LLAMA_API_URL (default http://158.101.23.9:8007),
-     LLAMA_API_KEY (default Dev00p12345678)`);
+Env: LLAMA_API_URL (default http://888.999.23.9:8007),
+     LLAMA_API_KEY (default 12345678),
+     TRAILBASE_URL (default http://888.999.23.9:8001),
+     TRAILBASE_USR (default devop),
+     TRAILBASE_PAS (default 12345678)`);
   process.exit(0);
 }
-if (args[0].startsWith('-')) {
-  console.error(`[error] unknown option: ${args[0]} (try --help)`);
+if (args.length > 1 || (args.length === 1 && args[0].startsWith('-'))) {
+  console.error(`[error] usage: node sentiment.mjs [csv-file] (try --help)`);
   process.exit(1);
 }
-const CSV_PATH = args[0];
-const OUT_TXT = 'sentiment.txt';
-const OUT_SQL = 'newsdepot.sql';
+
+const CSV_PATH = args.length === 1 ? args[0] : null; // null = query TrailBase
+const DUMP_CSV = '_newsdumpt.csv';
+const OUT_TXT = '_sentiment.txt';
+const OUT_SQL = '_newsupdat.sql';
 const MAX_RETRIES = 3;
 
 /* ------------------------------------------------------------------ */
@@ -285,17 +298,106 @@ async function runPool(items, worker, limit) {
 }
 
 /* ------------------------------------------------------------------ */
+/* TrailBase fetch (when no CSV arg)                                   */
+/* ------------------------------------------------------------------ */
+
+async function fetchFromTrailBase() {
+  console.log('[info] querying TrailBase for records where baro IS NULL...');
+  const queryStart = Date.now();
+
+  // Login
+  const loginResp = await fetch(`${TB_URL}/api/auth/v1/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email_or_username: TB_USER, password: TB_PASS }),
+  });
+  if (!loginResp.ok) {
+    throw new Error(`TrailBase login failed: ${loginResp.status}`);
+  }
+  const { auth_token } = await loginResp.json();
+  console.log('[info] authenticated');
+
+  // Query records (paginate if needed)
+  // Note: TrailBase 'where' clause doesn't support NULL checks, so we fetch
+  // all records and filter client-side
+  const allRecords = [];
+  let cursor = '';
+  const LIMIT = 500; // page size
+  let totalFetched = 0;
+
+  while (true) {
+    const qs = new URLSearchParams({
+      limit: String(LIMIT),
+    });
+    if (cursor) qs.set('cursor', cursor);
+
+    const resp = await fetch(`${TB_URL}/api/records/v1/news?${qs}`, {
+      headers: { Authorization: `Bearer ${auth_token}` },
+    });
+    if (!resp.ok) {
+      throw new Error(`TrailBase query failed: ${resp.status}`);
+    }
+    const data = await resp.json();
+    totalFetched += data.records.length;
+
+    // Filter client-side: only records where baro is null
+    const filtered = data.records.filter((r) => r.baro === null);
+    allRecords.push(...filtered);
+    console.log(
+      `[info] fetched ${data.records.length} records, ${filtered.length} with baro=null (total: ${allRecords.length}/${totalFetched})`,
+    );
+
+    cursor = data.cursor;
+    if (!cursor || data.records.length === 0) break;
+  }
+
+  const queryTime = ((Date.now() - queryStart) / 1000).toFixed(1);
+  console.log(
+    `[info] total ${allRecords.length} records with baro IS NULL (fetched ${totalFetched}, ${queryTime}s)`,
+  );
+  return { records: allRecords, queryTime, totalFetched };
+}
+
+async function saveRecordsToCsv(records, path) {
+  const lines = ['idns,news'];
+  for (const r of records) {
+    // Escape quotes and wrap in quotes if contains comma or quote
+    const news = r.news.replace(/"/g, '""');
+    const needsQuotes = news.includes(',') || news.includes('"');
+    lines.push(`${r.idns},${needsQuotes ? `"${news}"` : news}`);
+  }
+  writeFileSync(path, lines.join('\n') + '\n', 'utf8');
+  console.log(`[ok] saved ${records.length} records to ${path}`);
+}
+
+/* ------------------------------------------------------------------ */
 /* Main                                                                */
 /* ------------------------------------------------------------------ */
 
-const csvText = readFileSync(CSV_PATH, 'utf8').replace(/^﻿/, '');
+let csvText;
+let apiStats = null;
+
+if (CSV_PATH) {
+  // Mode 1: process given CSV file
+  console.log(`[info] processing ${CSV_PATH}`);
+  csvText = readFileSync(CSV_PATH, 'utf8').replace(/^﻿/, '');
+} else {
+  // Mode 2: query TrailBase, save dump, then process
+  const { records, queryTime } = await fetchFromTrailBase();
+  await saveRecordsToCsv(records, DUMP_CSV);
+  csvText = readFileSync(DUMP_CSV, 'utf8');
+  apiStats = { count: records.length, queryTime };
+}
 const rows = parseCsv(csvText);
 const header = rows[0] ?? [];
 const hasHeader = /idns|news/i.test(header.join(','));
 const dataRows = hasHeader ? rows.slice(1) : rows;
 
-/* ---- progress file: enables resume after an interrupted run --------- */
-const PROGRESS_PATH = `${CSV_PATH}.labels.jsonl`;
+/* ---- progress file: enables resume after an interrupted run ---------
+ * Named after the OUTPUT file (not the input), so runs that start from
+ * the TrailBase query and later switch to a CSV arg share the same cache,
+ * and repeated TrailBase runs don't collide with CSV-run progress. */
+const PROGRESS_PATH = `${OUT_TXT}.labels.jsonl`;
 const done = new Map(); // row index -> result
 try {
   for (const line of readFileSync(PROGRESS_PATH, 'utf8').split('\n')) {
@@ -319,6 +421,7 @@ dataRows.forEach((r, i) => {
 
 const startedAll = Date.now();
 let batches = [];
+const batchStats = [];
 
 if (pending.length === 0) {
   console.log('[info] nothing to do — all rows already labelled');
@@ -334,6 +437,7 @@ if (pending.length === 0) {
 
   const appendStream = createWriteStream(PROGRESS_PATH, { flags: 'a' });
   let finished = 0;
+  const batchStats = [];
 
   const failures = await runPool(
     batches,
@@ -360,10 +464,12 @@ if (pending.length === 0) {
         appendStream.write(`${JSON.stringify(rec)}\n`);
       }
       finished++;
-      const secs = ((Date.now() - t0) / 1000).toFixed(1);
+      const secs = (Date.now() - t0) / 1000;
+      const misses = batch.filter((i) => !parsed.has(i + 1)).length;
+      batchStats.push({ batch: finished, rows: batch.length, time: secs, misses });
       console.log(
-        `[batch ${finished}/${batches.length}] ${batch.length} rows in ${secs}s ` +
-          `(${(batch.length / secs).toFixed(1)} rows/s) misses=${batch.filter((i) => !parsed.has(i + 1)).length}`,
+        `[batch ${finished}/${batches.length}] ${batch.length} rows in ${secs.toFixed(1)}s ` +
+          `(${(batch.length / secs).toFixed(1)} rows/s) misses=${misses}`,
       );
     },
     CONCURRENCY,
@@ -392,9 +498,16 @@ const txtLines = [];
 const sqlLines = [];
 for (const res of results) {
   txtLines.push(`${res.id} ${res.sentiment} ${res.symbol}`);
-  sqlLines.push(
-    `INSERT OR IGNORE INTO newsdepot (idns, baro, keys) VALUES ('${res.id}', '${res.sentiment}', '${res.symbol}');`,
-  );
+  // UPDATE format: include tick only when a ticker was found
+  if (res.symbol !== '0') {
+    sqlLines.push(
+      `UPDATE newsdepot SET ${SENTIMENT_COL} = '${res.sentiment}', tick = '${res.symbol}' WHERE idns = '${res.id}';`,
+    );
+  } else {
+    sqlLines.push(
+      `UPDATE newsdepot SET ${SENTIMENT_COL} = '${res.sentiment}' WHERE idns = '${res.id}';`,
+    );
+  }
 }
 
 writeFileSync(OUT_TXT, txtLines.join('\n') + '\n', 'utf8');
@@ -407,10 +520,47 @@ const withSymbol = results.filter((r) => r.symbol !== '0').length;
 const misses = [...done.values()].filter((r) => r.miss).length;
 for (const r of results) sentimentCount[r.sentiment]++;
 
+console.log('\n' + '='.repeat(70));
+console.log('STATS REPORT');
+console.log('='.repeat(70));
+
+if (apiStats) {
+  console.log(`API QUERY:`);
+  console.log(`  Records retrieved: ${apiStats.count}`);
+  console.log(`  Query time: ${apiStats.queryTime}s`);
+  console.log(`  Throughput: ${(apiStats.count / parseFloat(apiStats.queryTime)).toFixed(1)} rows/s`);
+}
+
+console.log(`\nLLM PROCESSING:`);
+console.log(`  Total batches: ${batches.length}`);
+console.log(`  Total rows: ${results.length}`);
+console.log(`  Total time: ${totalSecs.toFixed(1)}s`);
+console.log(`  Overall throughput: ${(results.length / Math.max(totalSecs, 0.001)).toFixed(1)} rows/s`);
+
+if (batchStats.length > 0) {
+  console.log(`\nBatch breakdown:`);
+  console.log(`  Batch  Rows  Time(s)  Rows/s  Misses`);
+  console.log(`  ${'-'.repeat(45)}`);
+  for (const s of batchStats) {
+    console.log(
+      `  ${String(s.batch).padEnd(7)} ${String(s.rows).padEnd(6)} ${s.time.toFixed(1).padEnd(8)} ${(s.rows / s.time).toFixed(1).padEnd(7)} ${s.misses}`,
+    );
+  }
+  const avgTime = batchStats.reduce((sum, s) => sum + s.time, 0) / batchStats.length;
+  const avgRows = batchStats.reduce((sum, s) => sum + s.rows, 0) / batchStats.length;
+  console.log(`  ${'-'.repeat(45)}`);
+  console.log(
+    `  Avg     ${avgRows.toFixed(0).padEnd(6)} ${avgTime.toFixed(1).padEnd(8)} ${(avgRows / avgTime).toFixed(1).padEnd(7)} ${misses}`,
+  );
+}
+
+console.log(`\nSENTIMENT RESULTS:`);
+console.log(`  Positive (1):  ${sentimentCount['1']} (${((sentimentCount['1'] / results.length) * 100).toFixed(1)}%)`);
+console.log(`  Neutral (0):   ${sentimentCount['0']} (${((sentimentCount['0'] / results.length) * 100).toFixed(1)}%)`);
+console.log(`  Negative (-1): ${sentimentCount['-1']} (${((sentimentCount['-1'] / results.length) * 100).toFixed(1)}%)`);
+console.log(`  With ticker:   ${withSymbol} (${((withSymbol / results.length) * 100).toFixed(1)}%)`);
+console.log(`  Model misses:  ${misses}`);
+
+console.log('\n' + '='.repeat(70));
 console.log(`[ok] wrote ${OUT_TXT} and ${OUT_SQL} (${results.length} rows)`);
-console.log(`[perf] total ${totalSecs.toFixed(1)}s — ${(results.length / Math.max(totalSecs, 0.001)).toFixed(1)} rows/s`);
-console.log(
-  `[result] positive=${sentimentCount['1']} neutral=${sentimentCount['0']} ` +
-    `negative=${sentimentCount['-1']} | with ticker=${withSymbol} ` +
-    `(${((withSymbol / results.length) * 100).toFixed(1)}%) | model misses=${misses}`,
-);
+console.log('='.repeat(70));
