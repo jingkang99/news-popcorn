@@ -124,6 +124,14 @@ const SYSTEM_PROMPT_SINGLE = [
   '    Stock tickers only — never currency codes (USD, NZD, EUR, JPY)',
   '    or index names (S&P 500, Nikkei); if only those appear, use 0.',
   '',
+  'CRITICAL RULE — stock-specific negative signals:',
+  'Any headline containing these words about stocks/prices is ALWAYS -1:',
+  '  tumbles, sinks, plunges, falls, drops, crashes, slumps, slides,',
+  '  collapses, crushed, nosedives, slumps, dips, retreats, loses,',
+  '  selloff, sell-off, declines, falls, drops, falls, sinks.',
+  'Example: "GameStop Stock Tumbles" -> -1 (tumbles = negative)',
+  'Example: "Nvidia stock sinks 5%" -> -1 (sinks = negative)',
+  '',
   'Calibration examples (headline -> sentiment):',
   '  "Company wins contracts, expands operations" -> 1',
   '  "Stock trending after hours: what\'s going on" -> 0',
@@ -131,9 +139,17 @@ const SYSTEM_PROMPT_SINGLE = [
   '  "Central bank poised to raise rates as economy shrinks" -> -1',
   '  "Warning sign flashed for the market after rare pattern" -> -1',
   '  "Official emails central bank urging lower rates" -> 0',
-  'Negative news includes: political criticism, slams/threats, economic',
-  'contraction, rate hikes framed as bad news, market warnings.',
-  'Positive news includes: wins, gains, growth, expansions, rallies.',
+  '  "GameStop Stock Tumbles After the Close" -> -1',
+  '  "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
+  '  "Nvidia Shares Fall as Jensen Huang Faces Scrutiny" -> -1',
+  '  "How the Fed just crushed the stock market" -> -1',
+  '  "Stock rises on strong earnings beat" -> 1',
+  '  "Market flat ahead of Fed decision" -> 0',
+  '',
+  'Negative news includes: stock declines, political criticism, slams/threats,',
+  'economic contraction, rate hikes framed as bad news, market warnings,',
+  'regulatory scrutiny, losses, selloffs.',
+  'Positive news includes: wins, gains, growth, expansions, rallies, upgrades.',
   'Everything else (factual updates, plain announcements) is 0.',
   '',
   'Output NOTHING else: no markdown, no explanations, no extra lines.',
@@ -146,7 +162,7 @@ const SYSTEM_PROMPT_SINGLE = [
  */
 const SYSTEM_PROMPT_BATCH = [
   'You are a financial-news sentiment labeler.',
-  'The user sends numbered headlines, one per line: <n><TAB><headline>.',
+  'The user sends numbered headlines, one per line: <n>|<headline>.',
   'Classify EACH headline INDEPENDENTLY on its own merits — never let',
   'the tone of a neighbouring headline influence another.',
   'Output exactly one line per input line, in the same order:',
@@ -157,6 +173,16 @@ const SYSTEM_PROMPT_BATCH = [
   '    Stock tickers only — never currency codes (USD, NZD, EUR, JPY)',
   '    or index names (S&P 500, Nikkei); if only those appear, use 0.',
   '',
+  'CRITICAL RULE — stock-specific negative signals:',
+  'Any headline containing these words about stocks/prices is ALWAYS -1:',
+  '  tumbles, sinks, plunges, falls, drops, crashes, slumps, slides,',
+  '  collapses, crushed, nosedives, dips, retreats, loses,',
+  '  selloff, sell-off, declines.',
+  'Example: "GameStop Stock Tumbles After the Close" -> -1 (tumbles = negative)',
+  'Example: "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
+  'Example: "Nvidia Shares Fall as Jensen Huang Faces Scrutiny" -> -1',
+  'Example: "How the Fed just crushed the stock market" -> -1',
+  '',
   'Calibration examples (headline -> sentiment):',
   '  "Company wins contracts, expands operations" -> 1',
   "  \"Stock trending after hours: what's going on\" -> 0",
@@ -164,9 +190,17 @@ const SYSTEM_PROMPT_BATCH = [
   '  "Central bank poised to raise rates as economy shrinks" -> -1',
   '  "Warning sign flashed for the market after rare pattern" -> -1',
   '  "Official emails central bank urging lower rates" -> 0',
-  'Negative news includes: political criticism, slams/threats, economic',
-  'contraction, rate hikes framed as bad news, market warnings.',
-  'Positive news includes: wins, gains, growth, expansions, rallies.',
+  '  "GameStop Stock Tumbles After the Close" -> -1',
+  '  "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
+  '  "Nvidia Shares Fall as Jensen Huang Faces Scrutiny" -> -1',
+  '  "How the Fed just crushed the stock market" -> -1',
+  '  "Stock rises on strong earnings beat" -> 1',
+  '  "Market flat ahead of Fed decision" -> 0',
+  '',
+  'Negative news includes: stock declines, political criticism, slams/threats,',
+  'economic contraction, rate hikes framed as bad news, market warnings,',
+  'regulatory scrutiny, losses, selloffs.',
+  'Positive news includes: wins, gains, growth, expansions, rallies, upgrades.',
   'Everything else (factual updates, plain announcements) is 0.',
   '',
   'Output NOTHING else: no markdown, no explanations, no extra lines.',
@@ -206,10 +240,9 @@ async function llmOnce(userContent, mode) {
       Authorization: `Bearer ${API_KEY}`,
     },
     body: JSON.stringify({
-      // Slight sampling matches how a human judges in a chat GUI;
-      // 0 would be fully deterministic but overly literal on borderline
-      // headlines.
-      temperature: 0.2,
+      // Low temperature for consistent, deterministic sentiment labels.
+      // Sentiment classification is a precision task, not a creative one.
+      temperature: 0.1,
       // batch: ~220 rows x ~10 output tokens, plus headroom
       max_tokens: batch ? 8192 : 64,
       response_format: {
@@ -443,9 +476,10 @@ if (pending.length === 0) {
     batches,
     async (batch) => {
       const t0 = Date.now();
-      // Trimmed payload: "<n><TAB><headline>" — quotes/header stripped.
+      // Build payload with clear delimiters: <n>|<headline>
+      // Use pipe separator to reduce cross-item priming vs. tab alone.
       const payload = batch
-        .map((i) => `${i + 1}\t${(dataRows[i][1] ?? '').trim()}`)
+        .map((i) => `${i + 1}|${(dataRows[i][1] ?? '').trim()}`)
         .join('\n');
       const raw = await callLlm(payload, 'batch');
       const parsed = parseBatchOutput(raw);
