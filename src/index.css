@@ -232,6 +232,48 @@ body {
     inset -3px -3px 6px var(--neu-light);
 }
 
+/* Segmented control group (top bar): inset panel holding raised
+   sub-buttons; the active button presses inward — reference:
+   neumorphic tab group with icon + caption buttons */
+/* Filter button group (top bar): no outer panel — buttons float
+   directly on the page; the active one presses inward */
+.neu-segbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  border: none;
+  border-radius: 0.75rem;
+  background: var(--neu-bg);
+  color: #4b5563;
+  /* equal width across Today / All / Stats keeps the row balanced */
+  width: 5.5rem;
+  padding: 0.45rem 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow:
+    3px 3px 6px var(--neu-dark),
+    -3px -3px 6px var(--neu-light);
+  transition:
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.neu-segbtn:hover {
+  color: #1f2937;
+}
+.neu-segbtn[data-active='true'] {
+  color: #374151;
+  box-shadow:
+    inset 3px 3px 6px var(--neu-dark),
+    inset -3px -3px 6px var(--neu-light);
+}
+.neu-segbtn--icon {
+  width: 2.75rem;
+  padding: 0.45rem 0;
+}
+
 /* Circular icon button (top bar): fixed 40px round target;
    pressed / aria-pressed states press inward without resizing */
 .neu-round-btn {

@@ -43,6 +43,11 @@ export function NewsPage() {
   /** total row count for the pager ("of M"); fetched once per login */
   const [total, setTotal] = useState<number | null>(null);
 
+  /** Top-bar segmented filter (layout only for now): Today / All / Stats
+      + search icon. Functionality comes in a later pass. */
+  const [filter, setFilter] = useState<'today' | 'all' | 'stats'>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+
   /** Simplified-Chinese translation toggle for the headlines */
   const [zh, setZh] = useState(false);
   const [zhTexts, setZhTexts] = useState<string[] | null>(null);
@@ -225,16 +230,75 @@ export function NewsPage() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden px-3 py-4 sm:px-6 sm:py-6">
-      {/* Top bar: brand left, account right — one line.
+      {/* Top bar: brand left, filter group centered, account right — one line.
           max-w-5xl keeps wide desktop windows reasonable; iPad/phone
-          are narrower than the cap so they stay full-bleed. */}
+          are narrower than the cap so they stay full-bleed.
+          On phones the brand title is hidden to make room for the group. */}
       <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-3">
-        <h1 className="font-display whitespace-nowrap text-xl uppercase tracking-wide text-[#374151] sm:text-3xl">
+        <h1 className="font-display hidden whitespace-nowrap text-xl uppercase tracking-wide text-[#374151] sm:block sm:text-3xl">
           JK Popcorn
         </h1>
+
+        {/* Filter buttons: Today / All / Stats + search icon — no outer
+            panel, generous spacing between items */}
+        <div className="flex items-center gap-4" role="tablist" aria-label="Headline filters">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === 'today'}
+            data-active={filter === 'today'}
+            className="neu-segbtn"
+            onClick={() => setFilter('today')}
+          >
+            Today
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === 'all'}
+            data-active={filter === 'all'}
+            className="neu-segbtn"
+            onClick={() => setFilter('all')}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === 'stats'}
+            data-active={filter === 'stats'}
+            className="neu-segbtn"
+            onClick={() => setFilter('stats')}
+          >
+            Stats
+          </button>
+          <button
+            type="button"
+            aria-label="Search headlines"
+            title="Search"
+            aria-pressed={searchOpen}
+            data-active={searchOpen}
+            className="neu-segbtn neu-segbtn--icon"
+            onClick={() => setSearchOpen((v) => !v)}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              className="h-4 w-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="M21 21l-4.35-4.35" />
+            </svg>
+          </button>
+        </div>
+
         <div className="flex items-center gap-2">
           {user && (
-            <span className="hidden max-w-40 truncate text-xs text-[var(--neu-label)] sm:inline">
+            <span className="hidden max-w-40 truncate text-xs text-[var(--neu-label)] lg:inline">
               {user.account}
             </span>
           )}
