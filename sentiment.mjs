@@ -34,30 +34,40 @@ const TB_PASS = process.env.TRAILBASE_PAS ?? 'dummy-pass';
  * the actual API call format would differ in a real implementation. */
 const isCommercialProvider = /claude|chatgpt|openai|grok|xai/i.test(API_URL);
 const SENTIMENT_COL = isCommercialProvider ? 'metr' : 'baro';
+
 const args = process.argv.slice(2);
-if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
-  console.log(`Usage: node sentiment.mjs [csv-file]
+const isSymbolsOnly = args.includes('--symbols-only') || args.includes('--symbols');
+const csvArgs = args.filter((a) => !a.startsWith('-'));
 
-  (no arg)    query TrailBase for baro IS NULL, save to _newsdumpt.csv, process
-  csv-file    process the given CSV file directly
-  -h,--help   show this help
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(`Usage: node sentiment.mjs [options] [csv-file]
 
-Env: LLAMA_API_URL (default http://888.999.23.9:8007),
+Options:
+  --symbols-only    Extract only stock tickers, skip sentiment analysis.
+                    Writes _symbols.txt and _tickupdat.sql instead.
+
+  (no arg)          Query TrailBase for baro IS NULL, save to _newsdumpt.csv, process
+  csv-file          Process the given CSV file directly
+  -h,--help         Show this help
+
+Env: LLAMA_API_URL (default http://localhost:8007),
      LLAMA_API_KEY (default 12345678),
-     TRAILBASE_URL (default http://888.999.23.9:8001),
+     TRAILBASE_URL (default http://localhost:8001),
      TRAILBASE_USR (default devop),
      TRAILBASE_PAS (default 12345678)`);
   process.exit(0);
 }
-if (args.length > 1 || (args.length === 1 && args[0].startsWith('-'))) {
-  console.error(`[error] usage: node sentiment.mjs [csv-file] (try --help)`);
+if (csvArgs.length > 1) {
+  console.error(`[error] too many arguments — expected at most 1 csv-file (try --help)`);
   process.exit(1);
 }
 
-const CSV_PATH = args.length === 1 ? args[0] : null; // null = query TrailBase
+const CSV_PATH = csvArgs.length === 1 ? csvArgs[0] : null; // null = query TrailBase
 const DUMP_CSV = '_newsdumpt.csv';
 const OUT_TXT = '_sentiment.txt';
 const OUT_SQL = '_newsupdat.sql';
+const OUT_SYMS_TXT = '_symbols.txt';
+const OUT_SYMS_SQL = '_tickupdat.sql';
 const MAX_RETRIES = 3;
 
 /* ------------------------------------------------------------------ */
@@ -206,6 +216,60 @@ const SYSTEM_PROMPT_BATCH = [
   'Output NOTHING else: no markdown, no explanations, no extra lines.',
 ].join('\n');
 
+/**
+ * Symbol-only prompts — ticker extraction without sentiment.
+ */
+const SYSTEM_PROMPT_SINGLE_SYMS = [
+  'You are a stock-ticker extractor for financial news.',
+  'Given a single headline, identify the MOST RELEVANT stock ticker',
+  'and output exactly one line:',
+  '  <symbol>',
+  '  The symbol must be a valid US stock ticker (uppercase letters,',
+  '  e.g. BMY, NVDA, AMD). Output 0 if no valid stock ticker applies.',
+  '',
+  'STRICT RULES:',
+  '  - Company names mentioned in headlines ARE valid tickers:',
+  '    "Apple" -> AAPL, "Nvidia" -> NVDA, "AMD" -> AMD,',
+  '    "GameStop" -> GME, "Tesla" -> TSLA, "Microsoft" -> MSFT,',
+  '    "Wells Fargo" -> WFC, "Amazon" -> AMZN, "Google" -> GOOGL',
+  '  - Handle possessive forms: "AMDs" -> AMD, "Nvidias" -> NVDA',
+  '  - NEVER output currency codes: USD, NZD, EUR, JPY -> use 0',
+  '  - NEVER output index names: S&P 500, Nikkei, Dow Jones -> use 0',
+  '  - If only a sector or theme is mentioned (e.g. "chips", "banks"),',
+  '    use 0 unless a specific company is clearly the subject.',
+  '  - If multiple tickers appear, pick the MOST relevant one',
+  '    (the subject of the headline, not a passing mention).',
+  '  - NEVER guess or hallucinate a ticker not in the headline.',
+  '',
+  'Output NOTHING else: no markdown, no explanations, no extra lines.',
+].join('\n');
+
+const SYSTEM_PROMPT_BATCH_SYMS = [
+  'You are a stock-ticker extractor for financial news.',
+  'The user sends numbered headlines, one per line: <n>|<headline>.',
+  'Output exactly one line per input line, in the same order:',
+  '  <n><TAB><symbol>',
+  '  The symbol must be a valid US stock ticker (uppercase letters,',
+  '  e.g. BMY, NVDA, AMD). Output 0 if no valid stock ticker applies.',
+  '',
+  'STRICT RULES:',
+  '  - Company names mentioned in headlines ARE valid tickers:',
+  '    "Apple" -> AAPL, "Nvidia" -> NVDA, "AMD" -> AMD,',
+  '    "GameStop" -> GME, "Tesla" -> TSLA, "Microsoft" -> MSFT,',
+  '    "Wells Fargo" -> WFC, "Amazon" -> AMZN, "Google" -> GOOGL',
+  '  - Handle possessive forms: "AMDs" -> AMD, "Nvidias" -> NVDA',
+  '  - NEVER output currency codes: USD, NZD, EUR, JPY -> use 0',
+  '  - NEVER output index names: S&P 500, Nikkei, Dow Jones -> use 0',
+  '  - If only a sector or theme is mentioned (e.g. "chips", "banks"),',
+  '    use 0 unless a specific company is clearly the subject.',
+  '  - If multiple tickers appear, pick the MOST relevant one',
+  '    (the subject of the headline, not a passing mention).',
+  '  - NEVER guess or hallucinate a ticker not in the headline.',
+  '  - Classify EACH headline independently.',
+  '',
+  'Output NOTHING else: no markdown, no explanations, no extra lines.',
+].join('\n');
+
 const RESPONSE_SCHEMA_LINE = {
   type: 'object',
   properties: { line: { type: 'string' } },
@@ -228,11 +292,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * One chat completion. `mode` selects the prompt/schema pair:
- *  - 'single': one headline in, one "<sentiment> <symbol>" line out
- *  - 'batch' : numbered headlines in, numbered result lines out
+ *  - 'single'   : one headline in, one "<sentiment> <symbol>" line out
+ *  - 'batch'    : numbered headlines in, numbered result lines out
+ *  - 'single_sym': one headline in, one "<symbol>" line out
+ *  - 'batch_sym' : numbered headlines in, numbered "<n><TAB><symbol>" lines out
  */
 async function llmOnce(userContent, mode) {
-  const batch = mode === 'batch';
+  const batch = mode === 'batch' || mode === 'batch_sym';
   const res = await fetch(`${API_URL}/v1/chat/completions`, {
     method: 'POST',
     headers: {
@@ -254,7 +320,14 @@ async function llmOnce(userContent, mode) {
         },
       },
       messages: [
-        { role: 'system', content: batch ? SYSTEM_PROMPT_BATCH : SYSTEM_PROMPT_SINGLE },
+        {
+          role: 'system',
+          content:
+            mode === 'batch' ? SYSTEM_PROMPT_BATCH
+            : mode === 'batch_sym' ? SYSTEM_PROMPT_BATCH_SYMS
+            : mode === 'single_sym' ? SYSTEM_PROMPT_SINGLE_SYMS
+            : SYSTEM_PROMPT_SINGLE,
+        },
         { role: 'user', content: userContent },
       ],
     }),
@@ -304,6 +377,38 @@ function parseBatchOutput(text) {
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     const hit = parseResultLine(line);
+    if (hit) map.set(hit.n, hit);
+  }
+  return map;
+}
+
+/* ---- symbol-only parsers --------------------------------------------- */
+
+/** Parse a single-symbol result line: just "<symbol>". */
+function parseSymLine(line) {
+  const s = line.trim().toUpperCase();
+  return /^[A-Z0-9.]{1,6}$/.test(s) ? s : '0';
+}
+
+/** Parse a batch symbol result line: "<n><TAB><symbol>". */
+function parseSymResultLine(line) {
+  const parts = line.trim().split(/[\t ]+/);
+  if (parts.length < 2) return null;
+  const n = Number.parseInt(parts[0], 10);
+  if (!Number.isFinite(n)) return null;
+  const symbol = parts[1].toUpperCase();
+  return {
+    n,
+    symbol: /^[A-Z0-9.]{1,6}$/.test(symbol) ? symbol : '0',
+  };
+}
+
+/** Parse a whole batch symbol response into a Map of line number -> symbol. */
+function parseBatchSymOutput(text) {
+  const map = new Map();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const hit = parseSymResultLine(line);
     if (hit) map.set(hit.n, hit);
   }
   return map;
@@ -456,6 +561,10 @@ const startedAll = Date.now();
 let batches = [];
 const batchStats = [];
 
+const llmMode = isSymbolsOnly
+  ? (batches.length > 0 ? 'batch_sym' : 'single_sym')
+  : 'batch';
+
 if (pending.length === 0) {
   console.log('[info] nothing to do — all rows already labelled');
 } else {
@@ -465,7 +574,7 @@ if (pending.length === 0) {
   }
   console.log(
     `[info] ${pending.length} rows in ${batches.length} batch(es) of <=${BATCH_SIZE}, ` +
-      `concurrency ${CONCURRENCY}`,
+      `concurrency ${CONCURRENCY}` + (isSymbolsOnly ? ' [symbols-only mode]' : ''),
   );
 
   const appendStream = createWriteStream(PROGRESS_PATH, { flags: 'a' });
@@ -481,21 +590,36 @@ if (pending.length === 0) {
       const payload = batch
         .map((i) => `${i + 1}|${(dataRows[i][1] ?? '').trim()}`)
         .join('\n');
-      const raw = await callLlm(payload, 'batch');
-      const parsed = parseBatchOutput(raw);
+      const raw = await callLlm(payload, isSymbolsOnly ? 'batch_sym' : 'batch');
 
-      for (const i of batch) {
-        const hit = parsed.get(i + 1);
-        const rec = {
-          i,
-          id: (dataRows[i][0] ?? '').trim(),
-          sentiment: hit?.sentiment ?? '0',
-          symbol: hit?.symbol ?? '0',
-          // flag rows the model skipped so they are visible in the report
-          miss: !hit,
-        };
-        done.set(i, rec);
-        appendStream.write(`${JSON.stringify(rec)}\n`);
+      if (isSymbolsOnly) {
+        const parsed = parseBatchSymOutput(raw);
+        for (const i of batch) {
+          const hit = parsed.get(i + 1);
+          const rec = {
+            i,
+            id: (dataRows[i][0] ?? '').trim(),
+            sentiment: '0',
+            symbol: hit?.symbol ?? '0',
+            miss: !hit,
+          };
+          done.set(i, rec);
+          appendStream.write(`${JSON.stringify(rec)}\n`);
+        }
+      } else {
+        const parsed = parseBatchOutput(raw);
+        for (const i of batch) {
+          const hit = parsed.get(i + 1);
+          const rec = {
+            i,
+            id: (dataRows[i][0] ?? '').trim(),
+            sentiment: hit?.sentiment ?? '0',
+            symbol: hit?.symbol ?? '0',
+            miss: !hit,
+          };
+          done.set(i, rec);
+          appendStream.write(`${JSON.stringify(rec)}\n`);
+        }
       }
       finished++;
       const secs = (Date.now() - t0) / 1000;
@@ -528,73 +652,118 @@ const results = dataRows.map((r, i) => {
   };
 });
 
-const txtLines = [];
-const sqlLines = [];
-for (const res of results) {
-  txtLines.push(`${res.id} ${res.sentiment} ${res.symbol}`);
-  // UPDATE format: include tick only when a ticker was found
-  if (res.symbol !== '0') {
-    sqlLines.push(
-      `UPDATE newsdepot SET ${SENTIMENT_COL} = '${res.sentiment}', tick = '${res.symbol}' WHERE idns = '${res.id}';`,
-    );
-  } else {
-    sqlLines.push(
-      `UPDATE newsdepot SET ${SENTIMENT_COL} = '${res.sentiment}' WHERE idns = '${res.id}';`,
-    );
+if (isSymbolsOnly) {
+  /* ---- symbols-only output ------------------------------------------- */
+  const txtLines = [];
+  const sqlLines = [];
+  for (const res of results) {
+    txtLines.push(`${res.id}\t${res.symbol}`);
+    if (res.symbol !== '0') {
+      sqlLines.push(`UPDATE newsdepot SET tick = '${res.symbol}' WHERE idns = '${res.id}';`);
+    }
   }
-}
 
-writeFileSync(OUT_TXT, txtLines.join('\n') + '\n', 'utf8');
-writeFileSync(OUT_SQL, sqlLines.join('\n') + '\n', 'utf8');
+  writeFileSync(OUT_SYMS_TXT, txtLines.join('\n') + '\n', 'utf8');
+  writeFileSync(OUT_SYMS_SQL, sqlLines.join('\n') + '\n', 'utf8');
 
-/* ---- performance + result report ------------------------------------ */
-const totalSecs = (Date.now() - startedAll) / 1000;
-const sentimentCount = { '1': 0, '0': 0, '-1': 0 };
-const withSymbol = results.filter((r) => r.symbol !== '0').length;
-const misses = [...done.values()].filter((r) => r.miss).length;
-for (const r of results) sentimentCount[r.sentiment]++;
+  /* ---- stats report -------------------------------------------------- */
+  const totalSecs = (Date.now() - startedAll) / 1000;
+  const withSymbol = results.filter((r) => r.symbol !== '0').length;
+  const misses = [...done.values()].filter((r) => r.miss).length;
 
-console.log('\n' + '='.repeat(70));
-console.log('STATS REPORT');
-console.log('='.repeat(70));
+  console.log('\n' + '='.repeat(70));
+  console.log('SYMBOL-ONLY STATS REPORT');
+  console.log('='.repeat(70));
+  console.log(`  Total rows:        ${results.length}`);
+  console.log(`  With ticker:       ${withSymbol} (${((withSymbol / results.length) * 100).toFixed(1)}%)`);
+  console.log(`  Without ticker:    ${results.length - withSymbol}`);
+  console.log(`  Model misses:      ${misses}`);
+  console.log(`  Total time:        ${totalSecs.toFixed(1)}s`);
+  console.log(`  Throughput:        ${(results.length / Math.max(totalSecs, 0.001)).toFixed(1)} rows/s`);
 
-if (apiStats) {
-  console.log(`API QUERY:`);
-  console.log(`  Records retrieved: ${apiStats.count}`);
-  console.log(`  Query time: ${apiStats.queryTime}s`);
-  console.log(`  Throughput: ${(apiStats.count / parseFloat(apiStats.queryTime)).toFixed(1)} rows/s`);
-}
+  if (batchStats.length > 0) {
+    console.log(`\nBatch breakdown:`);
+    console.log(`  Batch  Rows  Time(s)  Rows/s  Misses`);
+    console.log(`  ${'-'.repeat(45)}`);
+    for (const s of batchStats) {
+      console.log(
+        `  ${String(s.batch).padEnd(7)} ${String(s.rows).padEnd(6)} ${s.time.toFixed(1).padEnd(8)} ${(s.rows / s.time).toFixed(1).padEnd(7)} ${s.misses}`,
+      );
+    }
+  }
 
-console.log(`\nLLM PROCESSING:`);
-console.log(`  Total batches: ${batches.length}`);
-console.log(`  Total rows: ${results.length}`);
-console.log(`  Total time: ${totalSecs.toFixed(1)}s`);
-console.log(`  Overall throughput: ${(results.length / Math.max(totalSecs, 0.001)).toFixed(1)} rows/s`);
+  console.log('\n' + '='.repeat(70));
+  console.log(`[ok] wrote ${OUT_SYMS_TXT} and ${OUT_SYMS_SQL} (${results.length} rows, ${withSymbol} with tickers)`);
+  console.log('='.repeat(70));
+} else {
+  /* ---- sentiment output (original) ----------------------------------- */
+  const txtLines = [];
+  const sqlLines = [];
+  for (const res of results) {
+    txtLines.push(`${res.id} ${res.sentiment} ${res.symbol}`);
+    if (res.symbol !== '0') {
+      sqlLines.push(
+        `UPDATE newsdepot SET ${SENTIMENT_COL} = '${res.sentiment}', tick = '${res.symbol}' WHERE idns = '${res.id}';`,
+      );
+    } else {
+      sqlLines.push(
+        `UPDATE newsdepot SET ${SENTIMENT_COL} = '${res.sentiment}' WHERE idns = '${res.id}';`,
+      );
+    }
+  }
 
-if (batchStats.length > 0) {
-  console.log(`\nBatch breakdown:`);
-  console.log(`  Batch  Rows  Time(s)  Rows/s  Misses`);
-  console.log(`  ${'-'.repeat(45)}`);
-  for (const s of batchStats) {
+  writeFileSync(OUT_TXT, txtLines.join('\n') + '\n', 'utf8');
+  writeFileSync(OUT_SQL, sqlLines.join('\n') + '\n', 'utf8');
+
+  /* ---- performance + result report ------------------------------------ */
+  const totalSecs = (Date.now() - startedAll) / 1000;
+  const sentimentCount = { '1': 0, '0': 0, '-1': 0 };
+  const withSymbol = results.filter((r) => r.symbol !== '0').length;
+  const misses = [...done.values()].filter((r) => r.miss).length;
+  for (const r of results) sentimentCount[r.sentiment]++;
+
+  console.log('\n' + '='.repeat(70));
+  console.log('STATS REPORT');
+  console.log('='.repeat(70));
+
+  if (apiStats) {
+    console.log(`API QUERY:`);
+    console.log(`  Records retrieved: ${apiStats.count}`);
+    console.log(`  Query time: ${apiStats.queryTime}s`);
+    console.log(`  Throughput: ${(apiStats.count / parseFloat(apiStats.queryTime)).toFixed(1)} rows/s`);
+  }
+
+  console.log(`\nLLM PROCESSING:`);
+  console.log(`  Total batches: ${batches.length}`);
+  console.log(`  Total rows: ${results.length}`);
+  console.log(`  Total time: ${totalSecs.toFixed(1)}s`);
+  console.log(`  Overall throughput: ${(results.length / Math.max(totalSecs, 0.001)).toFixed(1)} rows/s`);
+
+  if (batchStats.length > 0) {
+    console.log(`\nBatch breakdown:`);
+    console.log(`  Batch  Rows  Time(s)  Rows/s  Misses`);
+    console.log(`  ${'-'.repeat(45)}`);
+    for (const s of batchStats) {
+      console.log(
+        `  ${String(s.batch).padEnd(7)} ${String(s.rows).padEnd(6)} ${s.time.toFixed(1).padEnd(8)} ${(s.rows / s.time).toFixed(1).padEnd(7)} ${s.misses}`,
+      );
+    }
+    const avgTime = batchStats.reduce((sum, s) => sum + s.time, 0) / batchStats.length;
+    const avgRows = batchStats.reduce((sum, s) => sum + s.rows, 0) / batchStats.length;
+    console.log(`  ${'-'.repeat(45)}`);
     console.log(
-      `  ${String(s.batch).padEnd(7)} ${String(s.rows).padEnd(6)} ${s.time.toFixed(1).padEnd(8)} ${(s.rows / s.time).toFixed(1).padEnd(7)} ${s.misses}`,
+      `  Avg     ${avgRows.toFixed(0).padEnd(6)} ${avgTime.toFixed(1).padEnd(8)} ${(avgRows / avgTime).toFixed(1).padEnd(7)} ${misses}`,
     );
   }
-  const avgTime = batchStats.reduce((sum, s) => sum + s.time, 0) / batchStats.length;
-  const avgRows = batchStats.reduce((sum, s) => sum + s.rows, 0) / batchStats.length;
-  console.log(`  ${'-'.repeat(45)}`);
-  console.log(
-    `  Avg     ${avgRows.toFixed(0).padEnd(6)} ${avgTime.toFixed(1).padEnd(8)} ${(avgRows / avgTime).toFixed(1).padEnd(7)} ${misses}`,
-  );
+
+  console.log(`\nSENTIMENT RESULTS:`);
+  console.log(`  Positive (1):  ${sentimentCount['1']} (${((sentimentCount['1'] / results.length) * 100).toFixed(1)}%)`);
+  console.log(`  Neutral (0):   ${sentimentCount['0']} (${((sentimentCount['0'] / results.length) * 100).toFixed(1)}%)`);
+  console.log(`  Negative (-1): ${sentimentCount['-1']} (${((sentimentCount['-1'] / results.length) * 100).toFixed(1)}%)`);
+  console.log(`  With ticker:   ${withSymbol} (${((withSymbol / results.length) * 100).toFixed(1)}%)`);
+  console.log(`  Model misses:  ${misses}`);
+
+  console.log('\n' + '='.repeat(70));
+  console.log(`[ok] wrote ${OUT_TXT} and ${OUT_SQL} (${results.length} rows)`);
+  console.log('='.repeat(70));
 }
-
-console.log(`\nSENTIMENT RESULTS:`);
-console.log(`  Positive (1):  ${sentimentCount['1']} (${((sentimentCount['1'] / results.length) * 100).toFixed(1)}%)`);
-console.log(`  Neutral (0):   ${sentimentCount['0']} (${((sentimentCount['0'] / results.length) * 100).toFixed(1)}%)`);
-console.log(`  Negative (-1): ${sentimentCount['-1']} (${((sentimentCount['-1'] / results.length) * 100).toFixed(1)}%)`);
-console.log(`  With ticker:   ${withSymbol} (${((withSymbol / results.length) * 100).toFixed(1)}%)`);
-console.log(`  Model misses:  ${misses}`);
-
-console.log('\n' + '='.repeat(70));
-console.log(`[ok] wrote ${OUT_TXT} and ${OUT_SQL} (${results.length} rows)`);
-console.log('='.repeat(70));
