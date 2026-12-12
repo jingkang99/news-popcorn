@@ -16,9 +16,9 @@ echo -e "${BLU}stats $(date)${NCL}\n"
 sqlite3 ${SQLDB} "${POVSN}"
 echo
 
-[[  -f ${SQLFL} ]] || exit 2
+[[ -f ${SQLFL} ]] || exit 2
 
-echo -e "${YLW}import sentiment${NCL}\n"
+echo -e "${YLW}import sql ${SQLFL}${NCL}\n"
 sqlite3 ${SQLDB} <  ${SQLFL}
 
 echo -e "${BLU}stats $(date)${NCL}\n"
