@@ -19,6 +19,7 @@ import { AuthError, type AuthTokens } from '../types/auth';
 import type { NewsRecord } from '../types/news';
 import { isMockMode } from '../utils/devMock';
 import { translateList } from '../utils/translate';
+import { StatsPage } from './StatsPage';
 
 const PAGE_SIZES = [10, 20, 50, 100] as const;
 
@@ -66,6 +67,18 @@ export function NewsPage() {
     lastToggleRef.current = now;
     setZh((v) => !v);
   }
+
+  // Leaving the Stats view resets the translate toggle to unpressed —
+  // Stats has no headlines, so a pressed state carried over from there
+  // would be meaningless on the news list.
+  useEffect(() => {
+    if (filter !== 'stats') {
+      setZh(false);
+      setZhTexts(null);
+      setTranslating(false);
+      setTranslateError(null);
+    }
+  }, [filter]);
 
   /** cursors[i] = cursor used to fetch page i; '' for the first page */
   const cursorsRef = useRef<string[]>(['']);
@@ -157,9 +170,11 @@ export function NewsPage() {
   }, [fetchCount]);
 
   // Keep headlines translated while the toggle is on; re-run on page
-  // changes (cached originals resolve instantly).
+  // changes (cached originals resolve instantly). Translation only
+  // applies to the news list — the Stats page has no headlines, so the
+  // effect is inert there.
   useEffect(() => {
-    if (!zh) {
+    if (!zh || filter === 'stats') {
       setZhTexts(null);
       setTranslateError(null);
       return;
@@ -213,7 +228,7 @@ export function NewsPage() {
     // the tap. The reqId guard ignores stale results and the 8s timeout
     // still caps a hanging request; completed results stay cached.
     return () => clearTimeout(timer);
-  }, [zh, items]);
+  }, [zh, items, filter]);
 
   const totalPages = total !== null ? Math.max(1, Math.ceil(total / pageSize)) : 0;
 
@@ -230,18 +245,27 @@ export function NewsPage() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden px-3 py-4 sm:px-6 sm:py-6">
-      {/* Top bar: brand left, filter group centered, account right — one line.
-          max-w-5xl keeps wide desktop windows reasonable; iPad/phone
-          are narrower than the cap so they stay full-bleed.
-          On phones the brand title is hidden to make room for the group. */}
-      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-3">
-        <h1 className="font-display hidden whitespace-nowrap text-xl uppercase tracking-wide text-[#374151] sm:block sm:text-3xl">
-          JK Popcorn
-        </h1>
+      {/* Outer panel: one raised surface holding the top bar and the
+          content frame (reference: themesberg neumorphism-ui panel).
+          Generous inner padding so nothing hugs the edges. */}
+      <div className="neu-panel mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col p-4 sm:p-6">
+        {/* Top bar. Desktop/tablet: three columns — brand left, filter group
+            dead-center, account right; the grid keeps the buttons on the
+            true horizontal middle. Phones: the six controls cannot share one
+            390px row, so the title takes its own line and the filters +
+            account sit together beneath it. */}
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4 max-sm:grid-cols-2 max-sm:gap-y-2">
+          <h1 className="font-display justify-self-start whitespace-nowrap text-lg uppercase tracking-wide text-[#374151] sm:text-2xl lg:text-3xl max-sm:col-span-2">
+            JK Popcorn
+          </h1>
 
-        {/* Filter buttons: Today / All / Stats + search icon — no outer
-            panel, generous spacing between items */}
-        <div className="flex items-center gap-4" role="tablist" aria-label="Headline filters">
+        {/* Filter buttons: Today / All / Stats + search icon — one horizontal
+            line, centered in the middle column. */}
+        <div
+          className="flex shrink-0 items-center justify-center gap-2 sm:gap-4 lg:gap-7 max-sm:justify-start"
+          role="tablist"
+          aria-label="Headline filters"
+        >
           <button
             type="button"
             role="tab"
@@ -296,7 +320,7 @@ export function NewsPage() {
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 shrink items-center justify-end gap-2 max-sm:gap-1">
           {user && (
             <span className="hidden max-w-40 truncate text-xs text-[var(--neu-label)] lg:inline">
               {user.account}
@@ -335,13 +359,18 @@ export function NewsPage() {
         </div>
       </div>
 
-      {/* Headline list: full width up to the cap; scrolls internally.
-          px/pt reserve room so the first (and every) square's glow and
-          border are not clipped by the scroll container. */}
-      {/* pt/pb reserve room for the vertical glow shadows; no horizontal
-          padding needed (shadows have no x-spread), so squares span the
-          full column width and align with the top bar and pager edges */}
-      <div className="neu-scroll mx-auto mt-4 w-full max-w-5xl min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pt-3 pb-2">
+      {/* Content frame: the news list and the stats view share this slot.
+          Both stay mounted — switching to Stats just hides the list with
+          `hidden` (no unmount, no refetch, scroll/pagination preserved)
+          and renders the stats overlay on top. Width comes from the panel. */}
+      <div className="relative mt-4 flex min-h-0 flex-1 flex-col">
+        {/* News section (kept mounted; hidden while Stats is shown) */}
+        <div className={filter === 'stats' ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+          {/* Headline list: full width up to the cap; scrolls internally.
+              pt/pb reserve room for the vertical glow shadows; no horizontal
+              padding needed (shadows have no x-spread), so squares span the
+              full column width and align with the top bar and pager edges */}
+          <div className="neu-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pt-3 pb-2">
           {error && (
             <div
               role="alert"
@@ -397,8 +426,7 @@ export function NewsPage() {
         </div>
 
         {/* Pager: one row — icon controls left, page-size select right */}
-        {/* Pager edges align with the news squares' edges at every width */}
-        <div className="mx-auto mt-3 flex w-full max-w-5xl flex-nowrap items-center justify-between gap-2">
+        <div className="mt-3 flex w-full flex-nowrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -476,6 +504,17 @@ export function NewsPage() {
             </span>
           </label>
         </div>
+        </div>
+        {/* /news section */}
+
+        {/* Stats overlay: rendered on top of the (hidden) news list when
+            the Stats tab is active. Kept mounted-free — it only exists
+            while visible, but the news data below is never discarded. */}
+        {filter === 'stats' && <StatsPage />}
+      </div>
+      {/* /content frame */}
+      </div>
+      {/* /outer panel */}
     </div>
   );
 }

@@ -15,6 +15,8 @@
   --neu-bg: #e9edf2;
   --neu-dark: rgba(166, 180, 200, 0.6);
   --neu-light: rgba(255, 255, 255, 0.92);
+  /* Softer white highlight for large raised surfaces (stat cards) */
+  --neu-light-soft: rgba(255, 255, 255, 0.8);
   --neu-text: #4b5563;
   /* WCAG AA: #4b5563 on --neu-bg = 6.4:1 (was #6b7280 = 4.11:1) */
   --neu-label: #4b5563;
@@ -182,6 +184,45 @@ body {
 
 /* News headline row: flat square, shadow bottom-right only —
    no top-left highlight (it read as a white frame on the corner) */
+/* Outer panel: the large raised surface that holds the whole page
+   (reference: themesberg neumorphism-ui "Example 3" panel). Slightly
+   lighter than the page background with a soft crisp edge so it reads
+   as one container rather than floating pieces. */
+.neu-panel {
+  background: linear-gradient(145deg, #eef1f6, #e4e9f0);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 1.5rem;
+  box-shadow:
+    12px 12px 28px var(--neu-dark),
+    -10px -10px 24px rgba(255, 255, 255, 0.8);
+}
+
+/* Stats card: raised tile. Cards sit slightly lighter than the page
+   background with a crisp edge, so they read clearly at small sizes
+   (pure same-color neumorphism washed out here). */
+.neu-stat-card {
+  background: linear-gradient(145deg, #f2f5f9, #e6eaf0);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  box-shadow:
+    4px 4px 10px var(--neu-dark),
+    -3px -3px 8px rgba(255, 255, 255, 0.75);
+}
+
+/* Table card: raised neumorphic container for data tables (reference:
+   themesberg neumorphism-ui default table — soft raised panel with
+   clean row separators and bold headers) */
+.neu-table-card {
+  background: linear-gradient(145deg, #eef1f6, #e4e9f0);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 0.875rem;
+  overflow: hidden;
+  box-shadow:
+    6px 6px 14px var(--neu-dark),
+    -4px -4px 10px rgba(255, 255, 255, 0.8);
+}
+
 /* News square: reference alert-box style — flat fill, thin light border,
    white glow along the top edge, soft shadow below */
 .neu-item {
@@ -241,13 +282,13 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
   border: none;
-  border-radius: 0.75rem;
+  border-radius: 0.7rem;
   background: var(--neu-bg);
   color: #4b5563;
-  /* equal width across Today / All / Stats keeps the row balanced */
-  width: 5.5rem;
+  /* roomier pills; width set per-button via --segbtn-w */
+  width: var(--segbtn-w, 5rem);
   padding: 0.45rem 0;
   font-size: 0.85rem;
   font-weight: 600;
@@ -270,7 +311,7 @@ body {
     inset -3px -3px 6px var(--neu-light);
 }
 .neu-segbtn--icon {
-  width: 2.75rem;
+  --segbtn-w: 2.5rem;
   padding: 0.45rem 0;
 }
 
