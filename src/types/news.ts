@@ -14,7 +14,8 @@ export interface NewsRecord {
   /** headline text — the only column displayed for now */
   news: string;
   link?: string | null;
-  baro?: string | null;
+  /** sentiment: 1 = positive, 0 = neutral, -1 = negative, null = unlabeled */
+  baro?: number | null;
   keyw?: string | null;
   ners?: string | null;
 }

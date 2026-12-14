@@ -19,9 +19,23 @@ import { AuthError, type AuthTokens } from '../types/auth';
 import type { NewsRecord } from '../types/news';
 import { isMockMode } from '../utils/devMock';
 import { translateList } from '../utils/translate';
+import { SentimentIcon } from '../components/SentimentIcon';
 import { StatsPage } from './StatsPage';
 
 const PAGE_SIZES = [10, 20, 50, 100] as const;
+
+/**
+ * Today's date as YYYY-MM-DD in the user's LOCAL timezone.
+ * `toISOString()` gives UTC, which is wrong for users east/west of UTC
+ * near midnight — e.g. 11 PM Pacific is already "tomorrow" in UTC.
+ */
+function getLocalToday(): string {
+  const d = new Date();
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 const MOCK_RECORDS: NewsRecord[] = [
   { id: 2921, idns: 'b63903072', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Elon Musk Just Put a One-Week Clock on His SpaceX Giveaway: Be Sure to Claim Your Childs Account' },
@@ -48,6 +62,7 @@ export function NewsPage() {
       + search icon. Functionality comes in a later pass. */
   const [filter, setFilter] = useState<'today' | 'all' | 'stats'>('all');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   /** Simplified-Chinese translation toggle for the headlines */
   const [zh, setZh] = useState(false);
@@ -85,17 +100,17 @@ export function NewsPage() {
   /** token mirror so the fetch callback never sees a stale closure */
   const tokensRef = useRef<AuthTokens | null>(tokens);
   tokensRef.current = tokens;
-  const loadRef = useRef<(pageIndex: number, size: number) => void>(() => {});
+  const loadRef = useRef<(pageIndex: number, size: number, since?: string) => void>(() => {});
 
   const load = useCallback(
-    async (pageIndex: number, size: number) => {
+    async (pageIndex: number, size: number, since?: string) => {
       const active = tokensRef.current;
       if (!active) return;
       setLoading(true);
       setError(null);
 
       const cursor = cursorsRef.current[pageIndex] ?? '';
-      const fetchOnce = (t: AuthTokens) => listNews({ limit: size, cursor }, t.authToken);
+      const fetchOnce = (t: AuthTokens) => listNews({ limit: size, cursor, since }, t.authToken);
 
       try {
         let data;
@@ -128,7 +143,7 @@ export function NewsPage() {
   );
   loadRef.current = load;
 
-  // Load the first page on mount and whenever the page size changes.
+  // Load the first page on mount, when page size changes, or when filter changes.
   // loadRef avoids re-running this effect when the token refreshes.
   useEffect(() => {
     if (isMockMode()) {
@@ -139,35 +154,42 @@ export function NewsPage() {
       return;
     }
     cursorsRef.current = [''];
-    loadRef.current(0, pageSize);
-  }, [pageSize]);
+    // "Today" filter: only show news published today (local date)
+    const since = filter === 'today' ? getLocalToday() : undefined;
+    loadRef.current(0, pageSize, since);
+  }, [pageSize, filter]);
 
-  // Total count: fetched once per login (mount). Purely cosmetic —
-  // failures leave the pager without the "of M" suffix.
-  const fetchCount = useCallback(async () => {
-    const active = tokensRef.current;
-    if (!active) return;
-    try {
-      let n: number;
+  // Total count: fetched on mount and when filter changes (Today vs All
+  // show different totals). Purely cosmetic — failures leave the pager
+  // without the "of M" suffix.
+  const fetchCount = useCallback(
+    async (since?: string) => {
+      const active = tokensRef.current;
+      if (!active) return;
       try {
-        n = await countNews(active.authToken);
-      } catch (err) {
-        if (err instanceof AuthError && err.status === 401) {
-          const fresh = await refreshSession();
-          n = await countNews(fresh.authToken);
-        } else {
-          throw err;
+        let n: number;
+        try {
+          n = await countNews(active.authToken, since);
+        } catch (err) {
+          if (err instanceof AuthError && err.status === 401) {
+            const fresh = await refreshSession();
+            n = await countNews(fresh.authToken, since);
+          } else {
+            throw err;
+          }
         }
+        setTotal(n);
+      } catch {
+        // keep total null; pager degrades gracefully
       }
-      setTotal(n);
-    } catch {
-      // keep total null; pager degrades gracefully
-    }
-  }, [refreshSession]);
+    },
+    [refreshSession],
+  );
 
   useEffect(() => {
-    void fetchCount();
-  }, [fetchCount]);
+    const since = filter === 'today' ? getLocalToday() : undefined;
+    void fetchCount(since);
+  }, [fetchCount, filter]);
 
   // Keep headlines translated while the toggle is on; re-run on page
   // changes (cached originals resolve instantly). Translation only
@@ -232,15 +254,19 @@ export function NewsPage() {
 
   const totalPages = total !== null ? Math.max(1, Math.ceil(total / pageSize)) : 0;
 
+  // Today's date for filtering (YYYY-MM-DD in LOCAL timezone, not UTC)
+  const todayStr = getLocalToday();
+  const sinceFilter = filter === 'today' ? todayStr : undefined;
+
   function goFirst() {
     cursorsRef.current = [''];
-    void load(0, pageSize);
+    void load(0, pageSize, sinceFilter);
   }
   function goPrev() {
-    if (page > 0) void load(page - 1, pageSize);
+    if (page > 0) void load(page - 1, pageSize, sinceFilter);
   }
   function goNext() {
-    if (hasNext) void load(page + 1, pageSize);
+    if (hasNext) void load(page + 1, pageSize, sinceFilter);
   }
 
   return (
@@ -347,7 +373,7 @@ export function NewsPage() {
           </button>
           <button
             type="button"
-            onClick={logout}
+            onClick={() => setConfirmLogout(true)}
             aria-label="Sign out"
             title="Sign out"
             className="neu-round-btn"
@@ -411,8 +437,8 @@ export function NewsPage() {
               // newest (top) and oldest (bottom) publish times.
               const showTime = index === 0 || index === items.length - 1;
               return (
-                <article key={item.id} className="neu-item">
-                  <p>
+                <article key={item.id} className="neu-item flex items-center gap-3">
+                  <p className="flex-1">
                     {zh && zhTexts ? (zhTexts[index] ?? item.news) : item.news}
                     {showTime && (
                       <span className="ml-2 whitespace-nowrap text-xs text-indigo-600">
@@ -420,6 +446,7 @@ export function NewsPage() {
                       </span>
                     )}
                   </p>
+                  <SentimentIcon baro={item.baro} />
                 </article>
               );
             })}
@@ -515,6 +542,52 @@ export function NewsPage() {
       {/* /content frame */}
       </div>
       {/* /outer panel */}
+
+      {/* Logout confirmation dialog */}
+      {confirmLogout && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm sign out"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmLogout(false);
+          }}
+          onKeyDown={(e) => {
+            // Enter key should NOT trigger logout — only Escape or clicking Cancel
+            if (e.key === 'Escape') {
+              setConfirmLogout(false);
+            }
+          }}
+        >
+          <div className="neu-panel w-full max-w-xs p-6 text-center">
+            <p className="text-base font-semibold text-[#1e293b]">Sign out?</p>
+            <p className="mt-2 text-sm text-[var(--neu-label)]">
+              You will need to sign in again to view headlines.
+            </p>
+            <div className="mt-5 flex gap-3">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setConfirmLogout(false)}
+                className="neu-pill-btn flex-1"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmLogout(false);
+                  logout();
+                }}
+                className="neu-pill-btn neu-pill-btn--danger flex-1"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

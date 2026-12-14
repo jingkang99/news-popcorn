@@ -54,10 +54,13 @@ label {
 
 /* Mobile: lock the page — no page scroll, no rubber-band bounce,
    no pull-to-refresh. The auth card scrolls internally only if the
-   viewport is too short for it (overscroll-contain stops chaining). */
+   viewport is too short for it (overscroll-contain stops chaining).
+   touch-action: none on html/body kills iOS Safari's visual-viewport
+   bounce; scrollable children re-enable pan-y explicitly. */
 html {
   height: 100%;
   overscroll-behavior-y: none;
+  touch-action: none;
 }
 html,
 body,
@@ -66,6 +69,12 @@ body,
 }
 body {
   overflow: hidden;
+  touch-action: none;
+}
+
+/* Elements that need internal scrolling override the page lock */
+.neu-scroll {
+  touch-action: pan-y;
 }
 
 /* Raised card */
@@ -195,6 +204,41 @@ body {
   box-shadow:
     12px 12px 28px var(--neu-dark),
     -10px -10px 24px rgba(255, 255, 255, 0.8);
+}
+
+/* Pill button: soft raised capsule (reference: themesberg neumorphism-ui
+   pill buttons — rounded ends, subtle gradient, paired shadows) */
+.neu-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 9999px;
+  background: linear-gradient(145deg, #f2f5f9, #e6eaf0);
+  color: #4b5563;
+  padding: 0.6rem 1.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow:
+    4px 4px 10px var(--neu-dark),
+    -3px -3px 8px rgba(255, 255, 255, 0.85);
+  transition:
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.neu-pill-btn:hover {
+  color: #374151;
+}
+.neu-pill-btn:focus-visible {
+  outline: 2px solid rgba(75, 85, 99, 0.4);
+  outline-offset: 2px;
+}
+.neu-pill-btn--danger {
+  color: #dc2626;
+}
+.neu-pill-btn--danger:hover {
+  color: #b91c1c;
 }
 
 /* Stats card: raised tile. Cards sit slightly lighter than the page

@@ -13,9 +13,9 @@
 
 export function OAuthButtons() {
   return (
-    <div className="mt-7">
+    <div className="mt-5 sm:mt-7">
       <p className="text-center text-sm text-[var(--neu-label)]">or sign in with</p>
-      <div className="mt-4 flex items-center justify-center gap-5">
+      <div className="mt-3 flex items-center justify-center gap-5 sm:mt-4">
         <button
           type="button"
           className="neu-circle"

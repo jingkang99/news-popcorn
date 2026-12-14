@@ -21,10 +21,13 @@ export function AuthPage() {
 
   return (
     <div className="flex h-dvh flex-col items-center justify-center overflow-hidden px-4 py-4 sm:py-10">
-      <h1 className="font-display mb-5 text-center text-4xl uppercase tracking-wide text-[#374151] sm:text-5xl">
+      <h1 className="font-display mb-3 text-center text-2xl uppercase tracking-wide text-[#374151] sm:mb-5 sm:text-5xl">
         JK Popcorn
       </h1>
-      <div className="neu-scroll neu-card flex h-[560px] max-h-[calc(100dvh-8rem)] w-full max-w-[420px] flex-col overflow-y-auto overscroll-contain p-8">
+      <div
+        className="neu-scroll neu-card flex w-full max-w-[420px] flex-col overflow-y-auto overscroll-contain p-4 sm:h-[560px] sm:max-h-[calc(100dvh-8rem)] sm:p-8"
+        style={{ maxHeight: 'calc(100dvh - 5rem)' }}
+      >
         {notice && (
           <div
             role="status"
