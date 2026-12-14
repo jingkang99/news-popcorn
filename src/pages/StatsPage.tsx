@@ -7,12 +7,30 @@
  *
  * The Overview section loads real sentiment distribution from TrailBase
  * on mount (four parallel count queries — see api/news.getSentimentStats).
+ * Time-range buttons (1M / 6M / All) re-query with a pubt date filter.
  * The Stock News Count grid still uses demo data.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { getSentimentStats, type SentimentStats } from '../api/news';
 import { useAuth } from '../hooks/useAuth';
 import { AuthError } from '../types/auth';
+
+type TimeRange = '1M' | '6M' | 'All';
+
+/** Compute the "since" date (YYYY-MM-DD, local) for a time range. */
+function rangeSince(range: TimeRange): string | undefined {
+  if (range === 'All') return undefined;
+  const d = new Date();
+  if (range === '1M') {
+    d.setMonth(d.getMonth() - 1);
+  } else {
+    d.setMonth(d.getMonth() - 6);
+  }
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 interface StatCard {
   label: string;
@@ -206,11 +224,12 @@ export function StatsPage() {
   const [stats, setStats] = useState<SentimentStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [range, setRange] = useState<TimeRange>('1M');
 
-  // Load the sentiment distribution once when the page mounts.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
+  // Load sentiment stats for the selected time range. Re-runs when the
+  // range changes; the effect body is stable via useCallback on tokens.
+  const loadStats = useCallback(
+    async (since?: string) => {
       const active = tokens;
       if (!active) return;
       setLoading(true);
@@ -218,32 +237,32 @@ export function StatsPage() {
       try {
         let data;
         try {
-          data = await getSentimentStats(active.authToken);
+          data = await getSentimentStats(active.authToken, since);
         } catch (err) {
           // JWT expired: refresh once and retry
           if (err instanceof AuthError && err.status === 401) {
             const fresh = await refreshSession();
-            data = await getSentimentStats(fresh.authToken);
+            data = await getSentimentStats(fresh.authToken, since);
           } else {
             throw err;
           }
         }
-        if (!cancelled) setStats(data);
+        setStats(data);
       } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof AuthError ? err.message : 'Failed to load analytics. Please try again.',
-          );
-        }
+        setError(
+          err instanceof AuthError ? err.message : 'Failed to load analytics. Please try again.',
+        );
       } finally {
-        if (!cancelled) setLoading(false);
+        setLoading(false);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    },
+    [tokens, refreshSession],
+  );
+
+  // Initial load + re-load on range change
+  useEffect(() => {
+    void loadStats(rangeSince(range));
+  }, [range, loadStats]);
 
   const cards = stats ? buildCards(stats) : null;
 
@@ -298,7 +317,23 @@ export function StatsPage() {
       {/* Stock news count: column-major layout — items 1-20 fill the first
           column top-to-bottom, 21-40 the second, and so on. CSS grid with
           grid-flow-col + a fixed row count produces exactly this ordering. */}
-      <h2 className="mb-3 mt-6 text-lg font-semibold text-[#1e293b]">Stock News Count</h2>
+      <div className="mb-3 mt-6 flex items-center justify-between">
+        <h2 className="text-lg font-semibold text-[#1e293b]">Stock News Count</h2>
+        <div className="flex gap-1.5" role="group" aria-label="Time range">
+          {(['1M', '6M', 'All'] as const).map((r) => (
+            <button
+              key={r}
+              type="button"
+              aria-pressed={range === r}
+              data-active={range === r}
+              onClick={() => setRange(r)}
+              className="neu-segbtn neu-segbtn--sm"
+            >
+              {r}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="neu-table-card p-4">
         <div
           className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-3 md:grid-cols-5"

@@ -69,21 +69,35 @@ export interface SentimentStats {
  * The Record API has no GROUP BY, so this runs four `count=true&limit=0`
  * requests (counts only — no record data crosses the wire) and aggregates
  * client-side. All four run in parallel.
+ *
+ * @param token  Auth token
+ * @param since  Optional date filter (YYYY-MM-DD): only count records with
+ *               pubt >= since. Used by the Stats page time-range buttons.
  */
-export async function getSentimentStats(token: string | null): Promise<SentimentStats> {
+export async function getSentimentStats(
+  token: string | null,
+  since?: string,
+): Promise<SentimentStats> {
   // TrailBase filter syntax: filter[<column>][<op>]=<value>. The brackets
   // and the `$` must be percent-encoded, but the `=` between the filter
   // and its value stays literal — encoding it produces a 400.
+  const pubtFilter = since
+    ? `&filter%5Bpubt%5D%5B%24gte%5D=${encodeURIComponent(since)}`
+    : '';
+
   const countFilter = (op: string, value: string) =>
     apiFetch<NewsCountResponse>(
       `/api/records/v1/news?count=true&limit=0&filter%5Bbaro%5D%5B${encodeURIComponent(
         op,
-      )}%5D=${encodeURIComponent(value)}`,
+      )}%5D=${encodeURIComponent(value)}${pubtFilter}`,
       { token },
     );
 
   const [totalRes, posRes, neuRes, negRes, nullRes] = await Promise.all([
-    apiFetch<NewsCountResponse>('/api/records/v1/news?count=true&limit=0', { token }),
+    apiFetch<NewsCountResponse>(
+      `/api/records/v1/news?count=true&limit=0${pubtFilter}`,
+      { token },
+    ),
     countFilter('$eq', '1'),
     countFilter('$eq', '0'),
     countFilter('$eq', '-1'),
@@ -104,4 +118,33 @@ export async function getSentimentStats(token: string | null): Promise<Sentiment
     unlabeled,
     labeled: positive + neutral + negative,
   };
+}
+
+/**
+ * Fetch today's news tickers (the `tick` column) for records published
+ * on or after `since` (YYYY-MM-DD). Returns tickers sorted by mention
+ * count (descending), then alphabetically for ties. Each ticker appears
+ * once regardless of how many news mention it.
+ */
+export async function getTodayTickers(
+  token: string | null,
+  since: string,
+): Promise<{ ticker: string; count: number }[]> {
+  const data = await apiFetch<NewsPageResponse>(
+    `/api/records/v1/news?filter%5Bpubt%5D%5B%24gte%5D=${encodeURIComponent(since)}&limit=1000`,
+    { token },
+  );
+
+  const counts = new Map<string, number>();
+  for (const rec of data.records) {
+    if (rec.tick && typeof rec.tick === 'string' && rec.tick.trim()) {
+      const t = rec.tick.trim().toUpperCase();
+      counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+  }
+
+  // Sort by count desc, then alphabetically
+  return Array.from(counts.entries())
+    .map(([ticker, count]) => ({ ticker, count }))
+    .sort((a, b) => b.count - a.count || a.ticker.localeCompare(b.ticker));
 }

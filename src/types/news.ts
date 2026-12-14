@@ -16,6 +16,8 @@ export interface NewsRecord {
   link?: string | null;
   /** sentiment: 1 = positive, 0 = neutral, -1 = negative, null = unlabeled */
   baro?: number | null;
+  /** stock ticker mentioned in the headline (may be null/absent) */
+  tick?: string | null;
   keyw?: string | null;
   ners?: string | null;
 }

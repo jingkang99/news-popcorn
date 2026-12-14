@@ -13,7 +13,7 @@
  * shows "Page N" without "of M".
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { countNews, listNews } from '../api/news';
+import { countNews, getTodayTickers, listNews } from '../api/news';
 import { useAuth } from '../hooks/useAuth';
 import { AuthError, type AuthTokens } from '../types/auth';
 import type { NewsRecord } from '../types/news';
@@ -58,11 +58,13 @@ export function NewsPage() {
   /** total row count for the pager ("of M"); fetched once per login */
   const [total, setTotal] = useState<number | null>(null);
 
-  /** Top-bar segmented filter (layout only for now): Today / All / Stats
-      + search icon. Functionality comes in a later pass. */
-  const [filter, setFilter] = useState<'today' | 'all' | 'stats'>('all');
+  /** Top-bar segmented filter: Today (default on login) / All / Stats */
+  const [filter, setFilter] = useState<'today' | 'all' | 'stats'>('today');
   const [searchOpen, setSearchOpen] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
+
+  /** Today's tickers with counts (shown above the headline list when filter=today) */
+  const [todayTickers, setTodayTickers] = useState<{ ticker: string; count: number }[]>([]);
 
   /** Simplified-Chinese translation toggle for the headlines */
   const [zh, setZh] = useState(false);
@@ -157,6 +159,18 @@ export function NewsPage() {
     // "Today" filter: only show news published today (local date)
     const since = filter === 'today' ? getLocalToday() : undefined;
     loadRef.current(0, pageSize, since);
+
+    // Fetch today's tickers when filter is "today"
+    if (filter === 'today' && since) {
+      const active = tokensRef.current;
+      if (active) {
+        getTodayTickers(active.authToken, since)
+          .then(setTodayTickers)
+          .catch(() => setTodayTickers([]));
+      }
+    } else {
+      setTodayTickers([]);
+    }
   }, [pageSize, filter]);
 
   // Total count: fetched on mount and when filter changes (Today vs All
@@ -397,6 +411,39 @@ export function NewsPage() {
               padding needed (shadows have no x-spread), so squares span the
               full column width and align with the top bar and pager edges */}
           <div className="neu-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pt-3 pb-2">
+          {/* Today's Tickers: compact 2-line layout showing stock symbols
+              mentioned in today's news, sorted by mention count.
+              All tickers split evenly across exactly 2 lines. */}
+          {filter === 'today' && todayTickers.length > 0 && (() => {
+            const mid = Math.ceil(todayTickers.length / 2);
+            const line1 = todayTickers.slice(0, mid);
+            const line2 = todayTickers.slice(mid);
+            return (
+              <div className="neu-alert mb-3 py-2">
+                <div className="space-y-0.5 text-xs">
+                  <div className="flex items-baseline gap-3">
+                    {line1.map((t) => (
+                      <span key={t.ticker} className="whitespace-nowrap">
+                        <span className="font-medium text-blue-600">{t.ticker}</span>
+                        <span className="text-[var(--neu-label)]">:{t.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                  {line2.length > 0 && (
+                    <div className="flex items-baseline gap-3">
+                      {line2.map((t) => (
+                        <span key={t.ticker} className="whitespace-nowrap">
+                          <span className="font-medium text-blue-600">{t.ticker}</span>
+                          <span className="text-[var(--neu-label)]">:{t.count}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {error && (
             <div
               role="alert"
