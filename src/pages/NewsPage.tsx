@@ -413,36 +413,19 @@ export function NewsPage() {
           <div className="neu-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pt-3 pb-2">
           {/* Today's Tickers: compact 2-line layout showing stock symbols
               mentioned in today's news, sorted by mention count.
-              All tickers split evenly across exactly 2 lines. */}
-          {filter === 'today' && todayTickers.length > 0 && (() => {
-            const mid = Math.ceil(todayTickers.length / 2);
-            const line1 = todayTickers.slice(0, mid);
-            const line2 = todayTickers.slice(mid);
-            return (
-              <div className="neu-alert mb-3 py-2">
-                <div className="space-y-0.5 text-xs">
-                  <div className="flex items-baseline gap-3">
-                    {line1.map((t) => (
-                      <span key={t.ticker} className="whitespace-nowrap">
-                        <span className="font-medium text-blue-600">{t.ticker}</span>
-                        <span className="text-[var(--neu-label)]">:{t.count}</span>
-                      </span>
-                    ))}
-                  </div>
-                  {line2.length > 0 && (
-                    <div className="flex items-baseline gap-3">
-                      {line2.map((t) => (
-                        <span key={t.ticker} className="whitespace-nowrap">
-                          <span className="font-medium text-blue-600">{t.ticker}</span>
-                          <span className="text-[var(--neu-label)]">:{t.count}</span>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
+              flex-wrap ensures no overflow on narrow screens (iPad). */}
+          {filter === 'today' && todayTickers.length > 0 && (
+            <div className="neu-alert mb-3 py-2">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs">
+                {todayTickers.map((t) => (
+                  <span key={t.ticker} className="whitespace-nowrap">
+                    <span className="font-medium text-blue-600">{t.ticker}</span>
+                    <span className="text-[var(--neu-label)]">:{t.count}</span>
+                  </span>
+                ))}
               </div>
-            );
-          })()}
+            </div>
+          )}
 
           {error && (
             <div
