@@ -6,8 +6,7 @@
  *   2. sqlite3 $SQLDB < _newsupdat.sql          (import results into DB)
  *
  * Usage:
- *   node scheduler.mjs            # run forever, hourly at :15
- *   node scheduler.mjs --now      # run once immediately, then hourly at :15
+ *   node scheduler.mjs            # run immediately, then hourly at :15
  *   node scheduler.mjs --once     # run once immediately, then exit (no timer)
  *
  * Keep it alive with e.g.:
@@ -26,7 +25,6 @@ const SQLFL = process.env.SQLFL ?? join(ROOT, '_newsupdat.sql');
 const MINUTE = Number(process.env.RUN_MINUTE ?? 15); // run at HH:15
 
 const args = process.argv.slice(2);
-const runNow = args.includes('--now') || args.includes('--once');
 const once = args.includes('--once');
 
 /* ---- helpers ---------------------------------------------------------- */
@@ -105,7 +103,9 @@ log(`scheduler started (pid ${process.pid}) — will run at minute :${String(MIN
 log(`  SQLDB: ${SQLDB}`);
 log(`  SQLFL: ${SQLFL}`);
 
-if (runNow) await pipelineOnce();
+// Run immediately at startup, then continue with the hourly loop.
+log('startup run...');
+await pipelineOnce();
 
 if (once) {
   log('--once: exiting after single run');
