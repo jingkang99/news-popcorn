@@ -52,6 +52,9 @@ Options:
 
 Env: LLAMA_API_URL (default http://localhost:8007),
      LLAMA_API_KEY (default 12345678),
+     REVIEW_API_URL (optional second-opinion LLM for uncertain rows),
+     REVIEW_API_KEY (defaults to LLAMA_API_KEY),
+     LLM_TIMEOUT_MS (default 300000),
      TRAILBASE_URL (default http://localhost:8001),
      TRAILBASE_USR (default devop),
      TRAILBASE_PAS (default 12345678)`);
@@ -74,7 +77,7 @@ const MAX_RETRIES = 3;
 /* CSV parsing (UTF-8, quoted fields with embedded commas/quotes)     */
 /* ------------------------------------------------------------------ */
 
-function parseCsv(text) {
+function parseCsv(text, delim = ',') {
   const rows = [];
   let row = [];
   let field = '';
@@ -94,7 +97,7 @@ function parseCsv(text) {
       }
     } else if (c === '"') {
       inQuotes = true;
-    } else if (c === ',') {
+    } else if (c === delim) {
       row.push(field);
       field = '';
     } else if (c === '\n' || c === '\r') {
@@ -118,51 +121,71 @@ function parseCsv(text) {
 /* Prompt + schema                                                     */
 /* ------------------------------------------------------------------ */
 
-/** Batch size: ~220 headlines ≈ 7k input tokens — trivially inside the
- *  1M context, while cutting request count ~220x vs one-per-headline. */
-const BATCH_SIZE = Number(process.env.BATCH_SIZE ?? 220);
+/** Batch size: smaller batches keep each headline's context isolated and
+ *  reduce cross-item priming (ticker leakage between headlines), at the
+ *  cost of a few more requests. */
+const BATCH_SIZE = Number(process.env.BATCH_SIZE ?? 50);
 /** Concurrent in-flight requests (llama.cpp serializes prefill; >4 hurts). */
 const CONCURRENCY = Number(process.env.CONCURRENCY ?? 3);
+/** Reviewer LLM (second opinion on uncertain rows). Empty = disabled. */
+const REVIEW_API_URL = (process.env.REVIEW_API_URL ?? '').replace(/\/+$/, '');
+const REVIEW_API_KEY = process.env.REVIEW_API_KEY ?? API_KEY;
+const REVIEW_BATCH_SIZE = Number(process.env.REVIEW_BATCH_SIZE ?? 50);
+const REVIEW_CONCURRENCY = Number(process.env.REVIEW_CONCURRENCY ?? 2);
+/** Per-request timeout so a stalled server can't hang the run forever. */
+const LLM_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS ?? 300000);
+/** Bump when prompts/guardrails change, so stale cached labels are redone. */
+const PROMPT_VERSION = '4';
 
 const SYSTEM_PROMPT_SINGLE = [
   'You are a financial-news sentiment labeler.',
   'Classify the sentiment of the single headline the user sends.',
+  'Label from the perspective of a stock-market investor:',
+  '  1  = clearly favorable for the company/market (rally, optimism, gains,',
+  '       beats, upgrade, win, expansion, growth, rebound)',
+  '  0  = neutral/factual/mixed, no clear directional signal',
+  '  -1 = clearly unfavorable/risky (investigation, lawsuit, scrutiny,',
+  '       decline, loss, warning, downgrade, fraud, hawkish policy)',
   'Output exactly one line: <sentiment> <symbol>',
-  '  sentiment: 1 = positive, 0 = neutral, -1 = negative',
   '  symbol: the single most relevant stock ticker mentioned in the',
   '    headline (uppercase letters, e.g. BMY); use 0 if none.',
   '    Stock tickers only — never currency codes (USD, NZD, EUR, JPY)',
   '    or index names (S&P 500, Nikkei); if only those appear, use 0.',
   '',
-  'CRITICAL RULE — stock-specific negative signals:',
-  'Any headline containing these words about stocks/prices is ALWAYS -1:',
-  '  tumbles, sinks, plunges, falls, drops, crashes, slumps, slides,',
-  '  collapses, crushed, nosedives, slumps, dips, retreats, loses,',
-  '  selloff, sell-off, declines, falls, drops, falls, sinks.',
-  'Example: "GameStop Stock Tumbles" -> -1 (tumbles = negative)',
-  'Example: "Nvidia stock sinks 5%" -> -1 (sinks = negative)',
+  'IMPORTANT RULES:',
+  '  - Judge the EVENT, not just the topic. A factual headline about an',
+  '    investigation, probe, lawsuit, fraud, or regulatory scrutiny is -1.',
+  '  - A rally, surge, optimism, upgrade, earnings beat, or growth is +1.',
+  '  - Do not flip a clear word: "rally" and "optimism" are positive;',
+  '    "investigating" and "scrutiny" are negative.',
+  '  - If the headline has one clear directional signal, follow it.',
   '',
   'Calibration examples (headline -> sentiment):',
   '  "Company wins contracts, expands operations" -> 1',
-  '  "Stock trending after hours: what\'s going on" -> 0',
+  '  "Nasdaq Futures Rally on Renewed AI Optimism" -> 1',
+  '  "Stock rises on strong earnings beat" -> 1',
+  '  "HUD investigating SouthState over mortgage lending" -> -1',
+  '  "Nvidia Shares Fall as Jensen Huang Faces Scrutiny" -> -1',
+  '  "GameStop Stock Tumbles After the Close" -> -1',
+  '  "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
+  '  "How the Fed just crushed the stock market" -> -1',
   '  "Lawmaker slams official over threats; criticism" -> -1',
   '  "Central bank poised to raise rates as economy shrinks" -> -1',
   '  "Warning sign flashed for the market after rare pattern" -> -1',
+  '  "Stock trending after hours: what\'s going on" -> 0',
   '  "Official emails central bank urging lower rates" -> 0',
-  '  "GameStop Stock Tumbles After the Close" -> -1',
-  '  "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
-  '  "Nvidia Shares Fall as Jensen Huang Faces Scrutiny" -> -1',
-  '  "How the Fed just crushed the stock market" -> -1',
-  '  "Stock rises on strong earnings beat" -> 1',
   '  "Market flat ahead of Fed decision" -> 0',
   '',
-  'Negative news includes: stock declines, political criticism, slams/threats,',
-  'economic contraction, rate hikes framed as bad news, market warnings,',
-  'regulatory scrutiny, losses, selloffs.',
-  'Positive news includes: wins, gains, growth, expansions, rallies, upgrades.',
+  'Negative news includes: stock declines, regulatory investigations,',
+  'lawsuits, political criticism, slams/threats, economic contraction,',
+  'rate hikes framed as bad news, market warnings, losses, selloffs.',
+  'Positive news includes: wins, gains, growth, expansions, rallies,',
+  'optimism, upgrades, earnings beats.',
   'Everything else (factual updates, plain announcements) is 0.',
   '',
   'Output NOTHING else: no markdown, no explanations, no extra lines.',
+  'Your final answer MUST be a JSON object of the form {"line": "<sentiment> <symbol>"}.',
+  'Put the single result line inside the "line" string.',
 ].join('\n');
 
 /**
@@ -175,45 +198,101 @@ const SYSTEM_PROMPT_BATCH = [
   'The user sends numbered headlines, one per line: <n>|<headline>.',
   'Classify EACH headline INDEPENDENTLY on its own merits — never let',
   'the tone of a neighbouring headline influence another.',
+  'Label from the perspective of a stock-market investor:',
+  '  1  = clearly favorable for the company/market (rally, optimism, gains,',
+  '       beats, upgrade, win, expansion, growth, rebound)',
+  '  0  = neutral/factual/mixed, no clear directional signal',
+  '  -1 = clearly unfavorable/risky (investigation, lawsuit, scrutiny,',
+  '       decline, loss, warning, downgrade, fraud, hawkish policy)',
   'Output exactly one line per input line, in the same order:',
   '<n><TAB><sentiment><TAB><symbol>',
-  '  sentiment: 1 = positive, 0 = neutral, -1 = negative',
   '  symbol: the single most relevant stock ticker in that headline',
   '    (uppercase letters, e.g. BMY); use 0 if none.',
   '    Stock tickers only — never currency codes (USD, NZD, EUR, JPY)',
   '    or index names (S&P 500, Nikkei); if only those appear, use 0.',
   '',
-  'CRITICAL RULE — stock-specific negative signals:',
-  'Any headline containing these words about stocks/prices is ALWAYS -1:',
-  '  tumbles, sinks, plunges, falls, drops, crashes, slumps, slides,',
-  '  collapses, crushed, nosedives, dips, retreats, loses,',
-  '  selloff, sell-off, declines.',
-  'Example: "GameStop Stock Tumbles After the Close" -> -1 (tumbles = negative)',
-  'Example: "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
-  'Example: "Nvidia Shares Fall as Jensen Huang Faces Scrutiny" -> -1',
-  'Example: "How the Fed just crushed the stock market" -> -1',
+  'IMPORTANT RULES:',
+  '  - Judge the EVENT, not just the topic. A factual headline about an',
+  '    investigation, probe, lawsuit, fraud, or regulatory scrutiny is -1.',
+  '  - A rally, surge, optimism, upgrade, earnings beat, or growth is +1.',
+  '  - Do not flip a clear word: "rally" and "optimism" are positive;',
+  '    "investigating" and "scrutiny" are negative.',
+  '  - If the headline has one clear directional signal, follow it.',
   '',
   'Calibration examples (headline -> sentiment):',
   '  "Company wins contracts, expands operations" -> 1',
-  "  \"Stock trending after hours: what's going on\" -> 0",
+  '  "Nasdaq Futures Rally on Renewed AI Optimism" -> 1',
+  '  "Stock rises on strong earnings beat" -> 1',
+  '  "HUD investigating SouthState over mortgage lending" -> -1',
+  '  "Nvidia Shares Fall as Jensen Huang Faces Scrutiny" -> -1',
+  '  "GameStop Stock Tumbles After the Close" -> -1',
+  '  "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
+  '  "How the Fed just crushed the stock market" -> -1',
   '  "Lawmaker slams official over threats; criticism" -> -1',
   '  "Central bank poised to raise rates as economy shrinks" -> -1',
   '  "Warning sign flashed for the market after rare pattern" -> -1',
+  "  \"Stock trending after hours: what's going on\" -> 0",
   '  "Official emails central bank urging lower rates" -> 0',
-  '  "GameStop Stock Tumbles After the Close" -> -1',
-  '  "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
-  '  "Nvidia Shares Fall as Jensen Huang Faces Scrutiny" -> -1',
-  '  "How the Fed just crushed the stock market" -> -1',
-  '  "Stock rises on strong earnings beat" -> 1',
   '  "Market flat ahead of Fed decision" -> 0',
   '',
-  'Negative news includes: stock declines, political criticism, slams/threats,',
-  'economic contraction, rate hikes framed as bad news, market warnings,',
-  'regulatory scrutiny, losses, selloffs.',
-  'Positive news includes: wins, gains, growth, expansions, rallies, upgrades.',
+  'Negative news includes: stock declines, regulatory investigations,',
+  'lawsuits, political criticism, slams/threats, economic contraction,',
+  'rate hikes framed as bad news, market warnings, losses, selloffs.',
+  'Positive news includes: wins, gains, growth, expansions, rallies,',
+  'optimism, upgrades, earnings beats.',
   'Everything else (factual updates, plain announcements) is 0.',
   '',
   'Output NOTHING else: no markdown, no explanations, no extra lines.',
+  'Your final answer MUST be a JSON object of the form {"results": "<labeled lines>"}.',
+  'Put EVERY labeled line inside the "results" string, one per line, nothing else.',
+].join('\n');
+
+/**
+ * Sentiment-only batch prompt: no ticker task, so ticker extraction cannot
+ * leak into sentiment labeling and vice versa. Pair with SYSTEM_PROMPT_BATCH_SYMS.
+ */
+const SYSTEM_PROMPT_BATCH_SENT = [
+  'You are a financial-news sentiment labeler.',
+  'The user sends numbered headlines, one per line: <n>|<headline>.',
+  'Classify EACH headline INDEPENDENTLY — never let the tone of a',
+  'neighbouring headline influence another.',
+  'Label from the perspective of a stock-market investor:',
+  '  1  = clearly favorable for the company/market (rally, optimism, gains,',
+  '       beats, upgrade, win, expansion, growth, rebound)',
+  '  0  = neutral/factual/mixed, no clear directional signal',
+  '  -1 = clearly unfavorable/risky (investigation, lawsuit, scrutiny,',
+  '       fraud, charges, decline, loss, warning, downgrade, scale-back,',
+  '       doubts, selloff, hawkish policy)',
+  'Output exactly one line per input line, in the same order:',
+  '<n><TAB><sentiment>',
+  '',
+  'IMPORTANT RULES:',
+  '  - Judge the EVENT, not just the topic. A factual headline about an',
+  '    investigation, probe, lawsuit, fraud, charges, or regulatory',
+  '    scrutiny is -1.',
+  '  - Scale-backs, doubts, recalls, outages, and write-downs are -1.',
+  '  - A rally, surge, optimism, upgrade, earnings beat, or growth is +1.',
+  '  - Mixed news (product news alongside a settlement, for example) is 0',
+  '    unless one side clearly dominates.',
+  '',
+  'Calibration examples (headline -> sentiment):',
+  '  "Nasdaq Futures Rally on Renewed AI Optimism" -> 1',
+  '  "Stock rises on strong earnings beat" -> 1',
+  '  "Company wins contracts, expands operations" -> 1',
+  '  "Apple Scales Back Vision Pro Sales Raising Doubts About Headset\'s Future" -> -1',
+  '  "Former WH Smith directors charged with fraud" -> -1',
+  '  "HUD investigating SouthState over mortgage lending" -> -1',
+  '  "GameStop Stock Tumbles After the Close" -> -1',
+  '  "Nvidia stock sinks 5% as chips neoclouds take a hit" -> -1',
+  '  "How the Fed just crushed the stock market" -> -1',
+  '  "Google will let schools switch off AI in Search after $1B FTC settlement" -> 0',
+  '  "Stock trending after hours: what\'s going on" -> 0',
+  '  "Company announces scheduled maintenance window" -> 0',
+  '  "Market flat ahead of Fed decision" -> 0',
+  '',
+  'Output NOTHING else: no markdown, no explanations, no extra lines.',
+  'Your final answer MUST be a JSON object of the form {"results": "<labeled lines>"}.',
+  'Put EVERY labeled line inside the "results" string, one per line, nothing else.',
 ].join('\n');
 
 /**
@@ -242,6 +321,8 @@ const SYSTEM_PROMPT_SINGLE_SYMS = [
   '  - NEVER guess or hallucinate a ticker not in the headline.',
   '',
   'Output NOTHING else: no markdown, no explanations, no extra lines.',
+  'Your final answer MUST be a JSON object of the form {"line": "<symbol>"}.',
+  'Put the single symbol inside the "line" string.',
 ].join('\n');
 
 const SYSTEM_PROMPT_BATCH_SYMS = [
@@ -268,6 +349,8 @@ const SYSTEM_PROMPT_BATCH_SYMS = [
   '  - Classify EACH headline independently.',
   '',
   'Output NOTHING else: no markdown, no explanations, no extra lines.',
+  'Your final answer MUST be a JSON object of the form {"results": "<labeled lines>"}.',
+  'Put EVERY labeled line inside the "results" string, one per line, nothing else.',
 ].join('\n');
 
 const RESPONSE_SCHEMA_LINE = {
@@ -298,17 +381,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  - 'batch_sym' : numbered headlines in, numbered "<n><TAB><symbol>" lines out
  */
 async function llmOnce(userContent, mode) {
-  const batch = mode === 'batch' || mode === 'batch_sym';
+  const batch = mode === 'batch' || mode === 'batch_sym' || mode === 'batch_sent';
   const res = await fetch(`${API_URL}/v1/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${API_KEY}`,
     },
+    signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
     body: JSON.stringify({
-      // Low temperature for consistent, deterministic sentiment labels.
+      // Greedy decoding for consistent, deterministic sentiment labels.
       // Sentiment classification is a precision task, not a creative one.
-      temperature: 0.1,
+      temperature: 0,
       // batch: ~220 rows x ~10 output tokens, plus headroom
       max_tokens: batch ? 8192 : 64,
       response_format: {
@@ -325,6 +409,7 @@ async function llmOnce(userContent, mode) {
           content:
             mode === 'batch' ? SYSTEM_PROMPT_BATCH
             : mode === 'batch_sym' ? SYSTEM_PROMPT_BATCH_SYMS
+            : mode === 'batch_sent' ? SYSTEM_PROMPT_BATCH_SENT
             : mode === 'single_sym' ? SYSTEM_PROMPT_SINGLE_SYMS
             : SYSTEM_PROMPT_SINGLE,
         },
@@ -336,10 +421,20 @@ async function llmOnce(userContent, mode) {
     throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
   }
   const data = await res.json();
-  const raw = data.choices?.[0]?.message?.content;
+  const choice = data.choices?.[0];
+  if (choice?.finish_reason === 'length') {
+    console.warn('[llm] response truncated at max_tokens — some rows may be missing');
+  }
+  const raw = choice?.message?.content;
   if (!raw) throw new Error('empty completion');
   const parsed = JSON.parse(raw);
-  return (batch ? parsed.results : parsed.line) ?? '';
+  const text = (batch ? parsed.results : parsed.line) ?? '';
+  if (!text.trim()) {
+    // Some reasoning models finish with an empty structured field when the
+    // prompt is long; treat it as a failed attempt so the retry kicks in.
+    throw new Error('empty results in completion');
+  }
+  return text;
 }
 
 async function callLlm(userContent, mode = 'single') {
@@ -350,6 +445,83 @@ async function callLlm(userContent, mode = 'single') {
     } catch (err) {
       lastErr = err;
       console.error(`[llm] ${mode} attempt ${attempt}/${MAX_RETRIES} failed: ${err.message}`);
+      await sleep(2000 * attempt);
+    }
+  }
+  throw lastErr;
+}
+
+/* ---- reviewer LLM (second opinion on uncertain rows) ------------------ */
+
+const SYSTEM_PROMPT_REVIEW = [
+  'You are a financial-news sentiment reviewer giving a second opinion.',
+  'The user sends numbered headlines, one per line: <n>|<headline>.',
+  'Label EACH headline INDEPENDENTLY from a stock-market investor view:',
+  '  1 = positive, 0 = neutral, -1 = negative.',
+  'Judge the EVENT, not the topic:',
+  '  -1: investigations, probes, lawsuits, scrutiny, fraud, fines, declines,',
+  '      losses, warnings, downgrades, slams, selloffs, rate hikes.',
+  '  +1: rallies, optimism, upgrades, earnings beats, growth, wins,',
+  '      expansions, rebounds.',
+  '   0: plain factual updates with no clear direction.',
+  'Output exactly one line per input line, in the same order:',
+  '<n><TAB><sentiment>',
+  'Output NOTHING else: no markdown, no explanations, no extra lines.',
+].join('\n');
+
+/** Parse a reviewer line: "<n><TAB><sentiment>". */
+function parseReviewLine(line) {
+  const parts = line.trim().split(/[\t ]+/);
+  if (parts.length < 2) return null;
+  const n = Number.parseInt(parts[0], 10);
+  if (!Number.isFinite(n)) return null;
+  if (!['1', '0', '-1'].includes(parts[1])) return null;
+  return { n, sentiment: parts[1] };
+}
+
+function parseReviewOutput(text) {
+  const map = new Map();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const hit = parseReviewLine(line);
+    if (hit) map.set(hit.n, hit);
+  }
+  return map;
+}
+
+async function callReviewer(userContent) {
+  let lastErr;
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const res = await fetch(`${REVIEW_API_URL}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${REVIEW_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: 'review',
+          temperature: 0,
+          max_tokens: 8192,
+          messages: [
+            { role: 'system', content: SYSTEM_PROMPT_REVIEW },
+            { role: 'user', content: userContent },
+          ],
+        }),
+        signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      const data = await res.json();
+      const choice = data.choices?.[0];
+      if (choice?.finish_reason === 'length') {
+        console.warn('[review] response truncated at max_tokens — partial results');
+      }
+      const raw = choice?.message?.content;
+      if (!raw) throw new Error('empty completion');
+      return raw;
+    } catch (err) {
+      lastErr = err;
+      console.error(`[review] attempt ${attempt}/${MAX_RETRIES} failed: ${err.message}`);
       await sleep(2000 * attempt);
     }
   }
@@ -377,6 +549,26 @@ function parseBatchOutput(text) {
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     const hit = parseResultLine(line);
+    if (hit) map.set(hit.n, hit);
+  }
+  return map;
+}
+
+/** Parse a sentiment-only batch line: "<n><TAB><sentiment>". */
+function parseSentResultLine(line) {
+  const parts = line.trim().split(/[\t ]+/);
+  if (parts.length < 2) return null;
+  const n = Number.parseInt(parts[0], 10);
+  if (!Number.isFinite(n)) return null;
+  if (!['1', '0', '-1'].includes(parts[1])) return null;
+  return { n, sentiment: parts[1] };
+}
+
+function parseSentBatchOutput(text) {
+  const map = new Map();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const hit = parseSentResultLine(line);
     if (hit) map.set(hit.n, hit);
   }
   return map;
@@ -412,6 +604,38 @@ function parseBatchSymOutput(text) {
     if (hit) map.set(hit.n, hit);
   }
   return map;
+}
+
+/* ---- high-confidence sentiment guardrails ----------------------------
+ * The LLM occasionally flips an obvious word (e.g. "rally" -> -1, or
+ * "investigating" -> +1). These narrow, high-precision overrides correct
+ * only unambiguous signals and leave mixed/ambiguous headlines to the LLM.
+ * They are applied to both fresh and cached results.
+ */
+const POSITIVE_SIGNAL =
+  /\b(?:rally|rallies|rallied|rallying|optimis(?:m|tic)|surge[sd]?|soar(?:s|ed|ing)?|skyrocket(?:s|ed|ing)?|rebound(?:s|ed|ing)?|upgrade[sd]?|beats? (?:estimates|expectations)|earnings beat|record high|strong demand|wins?|winning|expands?|expansion|growth|jumps?|climb(?:s|ed|ing)?|gains?)\b/gi;
+const NEGATIVE_SIGNAL =
+  /\b(?:investigat(?:e|es|ed|ing|ion|ions)|probe[sd]?|probing|lawsuit[s]?|sue[sd]?|suing|scrutiny|fraud|misconduct|charged|scale[sd]? back|doubts?|tumble[sd]?|tumbling|sink(?:s|ing)?|sank|plunge[sd]?|plunging|crash(?:es|ed|ing)?|crushed|slump(?:s|ed|ing)?|slide[sd]?|sliding|collapse[sd]?|collapsing|selloff|sell-off|downgrade[sd]?|warn(?:s|ed|ing)?|warning[s]?|hawkish|rate hikes?|loss(?:es)?|shares? (?:fall|drop|sink|tumble|plunge|slide))\b/gi;
+const NEGATION_RE = /\b(?:no|not|without|never|denies|denied|clears?|cleared|resolved|dismiss(?:es|ed)?|fails? to)\b/i;
+
+/** True if regex matches at least once without a nearby negation. */
+function hasSignal(headline, regex) {
+  regex.lastIndex = 0;
+  let match;
+  while ((match = regex.exec(headline))) {
+    const before = headline.slice(0, match.index).split(/\s+/).slice(-4).join(' ');
+    if (!NEGATION_RE.test(before)) return true;
+  }
+  return false;
+}
+
+/** Correct only unambiguous one-sided signals; leave mixed cases to the LLM. */
+function applySentimentGuardrails(headline, sentiment) {
+  const positive = hasSignal(headline, POSITIVE_SIGNAL);
+  const negative = hasSignal(headline, NEGATIVE_SIGNAL);
+  if (positive && !negative) return '1';
+  if (negative && !positive) return '-1';
+  return sentiment;
 }
 
 /**
@@ -526,44 +750,71 @@ if (CSV_PATH) {
   csvText = readFileSync(DUMP_CSV, 'utf8');
   apiStats = { count: records.length, queryTime };
 }
-const rows = parseCsv(csvText);
+/* The dump may be comma- or tab-separated; detect from the first line. */
+const firstLine = csvText.split('\n')[0] ?? '';
+const DELIM =
+  (firstLine.match(/\t/g) ?? []).length > (firstLine.match(/,/g) ?? []).length ? '\t' : ',';
+const rows = parseCsv(csvText, DELIM);
 const header = rows[0] ?? [];
-const hasHeader = /idns|news/i.test(header.join(','));
+const hasHeader = /idns|news|headline|title/i.test(header.join(DELIM));
+
+/* Locate the id and headline columns. Supported layouts:
+ *   idns,news                        2-column dump
+ *   idns,ts,source,baro,tick,news    6-column DB dump (with or without header) */
+let idCol = 0;
+let newsCol = 1;
+if (hasHeader) {
+  const h = header.map((x) => x.trim().toLowerCase());
+  const i = h.findIndex((x) => x === 'idns' || x === 'id' || x === 'news_id');
+  const n = h.findIndex((x) => /news|headline|title/.test(x));
+  if (i >= 0) idCol = i;
+  if (n >= 0) newsCol = n;
+} else if (/^\d{4}-\d{2}-\d{2}/.test((rows[0]?.[1] ?? '').trim())) {
+  // Timestamped DB dump without header: id first, headline last.
+  newsCol = Math.max(0, (rows[0]?.length ?? 2) - 1);
+}
+const idOf = (r) => (r[idCol] ?? '').trim();
+const newsOf = (r) => (r[newsCol] ?? '').trim();
 const dataRows = hasHeader ? rows.slice(1) : rows;
+
+console.log(
+  `[info] LLM: ${API_URL}` +
+    (REVIEW_API_URL ? ` | reviewer: ${REVIEW_API_URL}` : ' | reviewer: disabled'),
+);
 
 /* ---- progress file: enables resume after an interrupted run ---------
  * Named after the OUTPUT file (not the input), so runs that start from
  * the TrailBase query and later switch to a CSV arg share the same cache,
  * and repeated TrailBase runs don't collide with CSV-run progress. */
 const PROGRESS_PATH = `${OUT_TXT}.labels.jsonl`;
-const done = new Map(); // row index -> result
+/* Keyed by news id (NOT row index) and prompt version: a re-dumped CSV in
+ * a different order, or labels from an older prompt, must never be reused
+ * against the wrong headline. Later lines for the same id win. */
+const done = new Map(); // id -> result
 try {
   for (const line of readFileSync(PROGRESS_PATH, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     try {
       const rec = JSON.parse(line);
-      done.set(rec.i, rec);
+      if (rec.v !== PROMPT_VERSION || !rec.id) continue; // stale prompt version
+      done.set(rec.id, rec);
     } catch {
       /* ignore a torn last line */
     }
   }
-  if (done.size) console.log(`[resume] ${done.size} rows already labelled`);
+  if (done.size) console.log(`[resume] ${done.size} rows already labelled (prompt v${PROMPT_VERSION})`);
 } catch {
   /* no progress file yet */
 }
 
 const pending = [];
 dataRows.forEach((r, i) => {
-  if (!done.has(i)) pending.push(i);
+  if (!done.has(idOf(r))) pending.push(i);
 });
 
 const startedAll = Date.now();
 let batches = [];
 const batchStats = [];
-
-const llmMode = isSymbolsOnly
-  ? (batches.length > 0 ? 'batch_sym' : 'single_sym')
-  : 'batch';
 
 if (pending.length === 0) {
   console.log('[info] nothing to do — all rows already labelled');
@@ -586,44 +837,62 @@ if (pending.length === 0) {
     async (batch) => {
       const t0 = Date.now();
       // Build payload with clear delimiters: <n>|<headline>
-      // Use pipe separator to reduce cross-item priming vs. tab alone.
-      const payload = batch
-        .map((i) => `${i + 1}|${(dataRows[i][1] ?? '').trim()}`)
-        .join('\n');
-      const raw = await callLlm(payload, isSymbolsOnly ? 'batch_sym' : 'batch');
+      const payload = batch.map((i) => `${i + 1}|${newsOf(dataRows[i])}`).join('\n');
 
+      let parsed;
+      let debugRaw = '';
       if (isSymbolsOnly) {
-        const parsed = parseBatchSymOutput(raw);
+        const raw = await callLlm(payload, 'batch_sym');
+        debugRaw = raw;
+        parsed = parseBatchSymOutput(raw);
         for (const i of batch) {
           const hit = parsed.get(i + 1);
           const rec = {
             i,
-            id: (dataRows[i][0] ?? '').trim(),
+            id: idOf(dataRows[i]),
+            v: PROMPT_VERSION,
             sentiment: '0',
             symbol: hit?.symbol ?? '0',
             miss: !hit,
           };
-          done.set(i, rec);
+          done.set(rec.id, rec);
           appendStream.write(`${JSON.stringify(rec)}\n`);
         }
       } else {
-        const parsed = parseBatchOutput(raw);
+        // Two separate passes: sentiment and ticker extraction. One combined
+        // call leaked tickers between headlines in a batch (e.g. NVDA on an
+        // oil headline) and returned NULL for obvious company names.
+        const [sentRaw, symRaw] = await Promise.all([
+          callLlm(payload, 'batch_sent'),
+          callLlm(payload, 'batch_sym'),
+        ]);
+        debugRaw = sentRaw;
+        const sentParsed = parseSentBatchOutput(sentRaw);
+        const symParsed = parseBatchSymOutput(symRaw);
+        parsed = sentParsed;
         for (const i of batch) {
-          const hit = parsed.get(i + 1);
+          const sentHit = sentParsed.get(i + 1);
+          const symHit = symParsed.get(i + 1);
           const rec = {
             i,
-            id: (dataRows[i][0] ?? '').trim(),
-            sentiment: hit?.sentiment ?? '0',
-            symbol: hit?.symbol ?? '0',
-            miss: !hit,
+            id: idOf(dataRows[i]),
+            v: PROMPT_VERSION,
+            sentiment: applySentimentGuardrails(newsOf(dataRows[i]), sentHit?.sentiment ?? '0'),
+            symbol: symHit?.symbol ?? '0',
+            miss: !sentHit,
           };
-          done.set(i, rec);
+          done.set(rec.id, rec);
           appendStream.write(`${JSON.stringify(rec)}\n`);
         }
       }
       finished++;
       const secs = (Date.now() - t0) / 1000;
       const misses = batch.filter((i) => !parsed.has(i + 1)).length;
+      if (misses === batch.length) {
+        console.error(
+          `[llm] unparseable response for all ${batch.length} rows: ${JSON.stringify(debugRaw.slice(0, 400))}`,
+        );
+      }
       batchStats.push({ batch: finished, rows: batch.length, time: secs, misses });
       console.log(
         `[batch ${finished}/${batches.length}] ${batch.length} rows in ${secs.toFixed(1)}s ` +
@@ -642,12 +911,86 @@ if (pending.length === 0) {
   }
 }
 
+/* ---- reviewer pass: second opinion on uncertain rows ------------------
+ * Uncertain = the primary model skipped the row (miss/failed batch), or the
+ * headline carries BOTH positive and negative signal words (mixed tone).
+ * Those go to the second LLM; when it sees a clear direction (1/-1) its
+ * label wins, otherwise the primary label stands. */
+const reviewStats = { checked: 0, changed: 0 };
+if (!isSymbolsOnly && REVIEW_API_URL) {
+  const uncertain = [];
+  dataRows.forEach((r, i) => {
+    const id = idOf(r);
+    const headline = newsOf(r);
+    const rec = done.get(id);
+    const mixed = hasSignal(headline, POSITIVE_SIGNAL) && hasSignal(headline, NEGATIVE_SIGNAL);
+    if (!rec || rec.miss || mixed) uncertain.push(i);
+  });
+
+  if (uncertain.length === 0) {
+    console.log('[review] no uncertain rows — reviewer skipped');
+  } else {
+    console.log(`[review] ${uncertain.length} uncertain row(s) -> ${REVIEW_API_URL}`);
+    const reviewBatches = [];
+    for (let c = 0; c < uncertain.length; c += REVIEW_BATCH_SIZE) {
+      reviewBatches.push(uncertain.slice(c, c + REVIEW_BATCH_SIZE));
+    }
+    const reviewStream = createWriteStream(PROGRESS_PATH, { flags: 'a' });
+    await runPool(
+      reviewBatches,
+      async (batch) => {
+        const payload = batch.map((i, k) => `${k + 1}|${newsOf(dataRows[i])}`).join('\n');
+        let text;
+        try {
+          text = await callReviewer(payload);
+        } catch (err) {
+          console.error(
+            `[review] batch failed (${batch.length} rows): ${err.message} — keeping primary labels`,
+          );
+          return;
+        }
+        const parsed = parseReviewOutput(text);
+        for (const [k, i] of batch.entries()) {
+          const hit = parsed.get(k + 1);
+          if (!hit) continue;
+          reviewStats.checked++;
+          const id = idOf(dataRows[i]);
+          const headline = newsOf(dataRows[i]);
+          const old = done.get(id);
+          // Reviewer overrides only when it sees a clear direction; 0 keeps primary.
+          let sentiment = hit.sentiment !== '0' ? hit.sentiment : (old?.sentiment ?? '0');
+          sentiment = applySentimentGuardrails(headline, sentiment);
+          if (sentiment !== (old?.sentiment ?? '0')) reviewStats.changed++;
+          const rec = {
+            i,
+            id,
+            v: PROMPT_VERSION,
+            sentiment,
+            symbol: old?.symbol ?? '0',
+            miss: old ? old.miss : true,
+            reviewed: true,
+          };
+          done.set(id, rec);
+          reviewStream.write(`${JSON.stringify(rec)}\n`);
+        }
+      },
+      REVIEW_CONCURRENCY,
+    );
+    reviewStream.end();
+    console.log(`[review] checked ${reviewStats.checked} row(s), relabeled ${reviewStats.changed}`);
+  }
+}
+
 // Build aligned outputs (CSV order) from the collected results
 const results = dataRows.map((r, i) => {
-  const rec = done.get(i);
+  const rec = done.get(idOf(r));
+  const headline = newsOf(r);
   return {
-    id: (r[0] ?? '').trim(),
-    sentiment: rec?.sentiment ?? '0',
+    id: idOf(r),
+    // Re-apply guardrails so cached results from older runs are also fixed.
+    sentiment: isSymbolsOnly
+      ? '0'
+      : applySentimentGuardrails(headline, rec?.sentiment ?? '0'),
     symbol: rec?.symbol ?? '0',
   };
 });
@@ -762,6 +1105,9 @@ if (isSymbolsOnly) {
   console.log(`  Negative (-1): ${sentimentCount['-1']} (${((sentimentCount['-1'] / results.length) * 100).toFixed(1)}%)`);
   console.log(`  With ticker:   ${withSymbol} (${((withSymbol / results.length) * 100).toFixed(1)}%)`);
   console.log(`  Model misses:  ${misses}`);
+  if (REVIEW_API_URL) {
+    console.log(`  Reviewer:      ${reviewStats.checked} checked, ${reviewStats.changed} relabeled`);
+  }
 
   console.log('\n' + '='.repeat(70));
   console.log(`[ok] wrote ${OUT_TXT} and ${OUT_SQL} (${results.length} rows)`);
