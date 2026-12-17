@@ -125,6 +125,9 @@ function parseCsv(text, delim = ',') {
  *  reduce cross-item priming (ticker leakage between headlines), at the
  *  cost of a few more requests. */
 const BATCH_SIZE = Number(process.env.BATCH_SIZE ?? 50);
+/** Symbol pass runs in smaller sub-batches: per-headline attention is what
+ *  ticker accuracy needs, and symbol output is tiny. */
+const SYMBOL_BATCH_SIZE = Number(process.env.SYMBOL_BATCH_SIZE ?? 25);
 /** Concurrent in-flight requests (llama.cpp serializes prefill; >4 hurts). */
 const CONCURRENCY = Number(process.env.CONCURRENCY ?? 3);
 /** Reviewer LLM (second opinion on uncertain rows). Empty = disabled. */
@@ -135,7 +138,7 @@ const REVIEW_CONCURRENCY = Number(process.env.REVIEW_CONCURRENCY ?? 2);
 /** Per-request timeout so a stalled server can't hang the run forever. */
 const LLM_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS ?? 300000);
 /** Bump when prompts/guardrails change, so stale cached labels are redone. */
-const PROMPT_VERSION = '4';
+const PROMPT_VERSION = '5';
 
 const SYSTEM_PROMPT_SINGLE = [
   'You are a financial-news sentiment labeler.',
@@ -329,24 +332,48 @@ const SYSTEM_PROMPT_BATCH_SYMS = [
   'You are a stock-ticker extractor for financial news.',
   'The user sends numbered headlines, one per line: <n>|<headline>.',
   'Output exactly one line per input line, in the same order:',
-  '  <n><TAB><symbol>',
-  '  The symbol must be a valid US stock ticker (uppercase letters,',
-  '  e.g. BMY, NVDA, AMD). Output 0 if no valid stock ticker applies.',
+  '  <n><TAB><symbol><TAB><evidence>',
+  '  symbol:   a valid US stock ticker (uppercase, e.g. BMY, NVDA), or 0',
+  '  evidence: the EXACT word/phrase from THIS headline that the symbol is',
+  '            based on (company name, ticker, or key person, e.g. "Nvidia",',
+  '            "Jensen Huang", "Apple"). Output 0 for both symbol and',
+  '            evidence when no valid ticker applies.',
   '',
   'STRICT RULES:',
-  '  - Company names mentioned in headlines ARE valid tickers:',
-  '    "Apple" -> AAPL, "Nvidia" -> NVDA, "AMD" -> AMD,',
-  '    "GameStop" -> GME, "Tesla" -> TSLA, "Microsoft" -> MSFT,',
-  '    "Wells Fargo" -> WFC, "Amazon" -> AMZN, "Google" -> GOOGL',
+  '  - evidence MUST be a substring of the headline you are labeling.',
+  '    Never use evidence from another headline.',
+  '  - Company names map to their tickers:',
+  '    "Apple" -> AAPL, "Nvidia"/"Jensen Huang" -> NVDA, "AMD" -> AMD,',
+  '    "GameStop" -> GME, "Tesla"/"Elon Musk" -> TSLA,',
+  '    "Microsoft" -> MSFT, "Wells Fargo" -> WFC, "Amazon" -> AMZN,',
+  '    "Google"/"Alphabet" -> GOOGL, "Meta"/"Zuckerberg" -> META,',
+  '    "Micron" -> MU, "Broadcom" -> AVGO, "Oracle" -> ORCL,',
+  '    "Palantir" -> PLTR, "Super Micro" -> SMCI, "Arm" -> ARM,',
+  '    "CoreWeave" -> CRWV, "Samsara" -> IVR, "Intel" -> INTC,',
+  '    "Morgan Stanley" -> MS, "Berkshire Hathaway"/"Warren Buffett" -> BRK.B',
   '  - Handle possessive forms: "AMDs" -> AMD, "Nvidias" -> NVDA',
-  '  - NEVER output currency codes: USD, NZD, EUR, JPY -> use 0',
-  '  - NEVER output index names: S&P 500, Nikkei, Dow Jones -> use 0',
-  '  - If only a sector or theme is mentioned (e.g. "chips", "banks"),',
-  '    use 0 unless a specific company is clearly the subject.',
-  '  - If multiple tickers appear, pick the MOST relevant one',
-  '    (the subject of the headline, not a passing mention).',
-  '  - NEVER guess or hallucinate a ticker not in the headline.',
+  '  - Common English words are NOT evidence unless clearly the company:',
+  '    "target", "cost", "bank", "oil", "gold", "share", "stock", "market",',
+  '    "fed", "rates", "inflation" -> 0 (e.g. "the Fed rate target" is NOT',
+  '    Target Corp; only "Target stores"/"Target Corp" -> TARGET).',
+  '  - NEVER output ETFs, funds, or indices: SMH, SPY, QQQ, IVV, GLD,',
+  '    S&P 500, Nasdaq, Dow Jones -> 0',
+  '  - NEVER output currency codes: USD, NZD, EUR, JPY -> 0',
+  '  - Sector/theme only ("chips", "banks", "AI") -> 0 unless a specific',
+  '    company is clearly the subject of THAT headline.',
+  '  - If multiple companies appear, pick the SUBJECT of the headline.',
+  '  - NEVER guess: if unsure, output 0 with evidence 0.',
   '  - Classify EACH headline independently.',
+  '',
+  'Examples (headline -> output):',
+  '  "Nvidia stock sinks 5%" -> <n>\tNVDA\tNvidia',
+  '  "Fed keeps rates at target level" -> <n>\t0\t0',
+  '  "Inflation above the Fed\'s target" -> <n>\t0\t0',
+  '  "Apple Scales Back Vision Pro Sales" -> <n>\tAAPL\tApple',
+  '  "Oil prices plunge" -> <n>\t0\t0',
+  '  "Micron Reports on Thursday. History Says What Sandisk Stock Usually Does the Day After." -> <n>\tMU\tMicron',
+  '  "What Jefferies Sees in Alibaba (BABA) Despite Weak Consumers" -> <n>\tBABA\tAlibaba',
+  '  "Update: Dow Ends 5-Day Losing Streak in Tech-Led Wall Street Rebound" -> <n>\t0\t0',
   '',
   'Output NOTHING else: no markdown, no explanations, no extra lines.',
   'Your final answer MUST be a JSON object of the form {"results": "<labeled lines>"}.',
@@ -582,7 +609,7 @@ function parseSymLine(line) {
   return /^[A-Z0-9.]{1,6}$/.test(s) ? s : '0';
 }
 
-/** Parse a batch symbol result line: "<n><TAB><symbol>". */
+/** Parse a batch symbol result line: "<n><TAB><symbol>[\t<evidence>]". */
 function parseSymResultLine(line) {
   const parts = line.trim().split(/[\t ]+/);
   if (parts.length < 2) return null;
@@ -591,7 +618,8 @@ function parseSymResultLine(line) {
   const symbol = parts[1].toUpperCase();
   return {
     n,
-    symbol: /^[A-Z0-9.]{1,6}$/.test(symbol) ? symbol : '0',
+    symbol: /^[A-Z0-9.-]{1,7}$/.test(symbol) ? symbol : '0',
+    evidence: parts.slice(2).join(' '),
   };
 }
 
@@ -636,6 +664,158 @@ function applySentimentGuardrails(headline, sentiment) {
   if (positive && !negative) return '1';
   if (negative && !positive) return '-1';
   return sentiment;
+}
+
+/* ---- ticker validation ------------------------------------------------
+ * Deterministic post-checks on the symbol pass. The LLM sometimes leaks a
+ * ticker from a neighbouring headline or maps a common English word to a
+ * ticker ("Fed's target" -> TARGET). A hit is only kept when its evidence
+ * word actually appears in THIS headline and is not a generic word, and
+ * ETFs/funds/indices are never stocks. */
+const SYMBOL_BLACKLIST = new Set([
+  'SMH', 'SPY', 'QQQ', 'IVV', 'VOO', 'VTI', 'DIA', 'IWM', 'MDY', 'ONEO',
+  'GLD', 'SLV', 'TLT', 'IEF', 'USO', 'GBTC', 'IBIT', 'FBTC', 'BITO',
+  'ARKK', 'XLF', 'XLE', 'XLK', 'SOXX',
+]);
+const EVIDENCE_BLOCKLIST = new Set([
+  'target', 'cost', 'bank', 'banks', 'oil', 'gold', 'gas', 'shares', 'share',
+  'stock', 'stocks', 'market', 'markets', 'fed', 'rates', 'rate', 'inflation',
+  'economy', 'investors', 'traders', 'index', 'indices', 'etf', 'etfs',
+  'futures', 'yield', 'yields', 'dollar', 'tech', 'ai', 'chips', 'chip',
+  'semis', 'energy', 'utilities', 'financials', 'wall street', 'main street',
+  'consumers', 'shoppers', 'companies', 'firm', 'firms', 'sector', 'sectors',
+  'prices', 'price', 'demand', 'supply', 'growth', 'revenue', 'earnings',
+]);
+
+/** Validate a symbol-pass hit against the headline. Returns '0' on failure. */
+function validateSymbol(headline, symbol, evidence) {
+  if (!symbol || symbol === '0') return '0';
+  if (SYMBOL_BLACKLIST.has(symbol)) return '0';
+  const ev = (evidence ?? '').trim();
+  if (!ev || ev === '0') return '0';
+  if (EVIDENCE_BLOCKLIST.has(ev.toLowerCase())) return '0';
+  if (!headline.toLowerCase().includes(ev.toLowerCase())) return '0';
+  return symbol;
+}
+
+/* ---- company-name -> ticker mapping -----------------------------------
+ * ticker_map.csv: columns ticker,company,aliases (aliases split by |).
+ * When the headline unambiguously names a company, its ticker comes from
+ * this map deterministically — no LLM needed. Generic-word aliases (e.g.
+ * bare "target") are ignored; company-specific aliases ("Target Corp",
+ * "Target stores") still match. An LLM ticker whose company names are all
+ * absent from the headline is rejected (kills leaks like NVDA on a macro
+ * headline). */
+const TICKER_MAP_PATH = process.env.TICKER_MAP ?? 'ticker_map.csv';
+const TICKER_ALIASES = new Map(); // ticker -> [lowercase aliases]
+const ALIAS_ENTRIES = []; // { alias, ticker, isSymbol }
+const AMBIGUOUS_SYMBOLS = new Set([
+  'ALL', 'ON', 'A', 'C', 'F', 'T', 'V', 'M', 'K', 'X', 'D', 'O', 'SO', 'ET', 'IT',
+  'GO', 'NOW', 'LOW', 'KEY', 'SEE', 'TWO', 'ONE', 'ANY', 'BIG', 'ARE', 'CAN', 'FOR',
+  'OUT', 'NEW', 'TOP', 'RUN', 'PLAY', 'LOVE', 'REAL', 'OPEN', 'LIFE', 'SAVE', 'FREE',
+  'FAST', 'BEST', 'GOOD', 'GROW', 'HOPE', 'WORK', 'HOME', 'SHOP', 'CASH', 'BANK',
+  'TECH', 'COST', 'TARGET', 'CARE', 'WELL', 'LIVE', 'TRUE', 'MORE', 'MOST', 'OVER',
+  'JD', 'SNAP', 'LNG',
+]);
+/* Aliases that are also ordinary English words are matched case-sensitively
+ * (capitalized), so "investment strategy" does not hit MSTR's "Strategy". */
+const COMMON_WORD_ALIASES = new Set([
+  'strategy', 'cipher', 'musk', 'target', 'snap', 'lng', 'jd', 'nyt',
+  'gap', 'shell', 'chase', 'ford', 'buffet', 'galaxy',
+]);
+
+function addTickerAlias(ticker, alias) {
+  const a = alias.trim();
+  if (!a) return;
+  const lower = a.toLowerCase();
+  if (EVIDENCE_BLOCKLIST.has(lower)) return; // generic word: never map alone
+  const isSymbol = a === ticker && /^[A-Z0-9.-]+$/.test(a);
+  // A bare ticker symbol is only safe when it is not a common word/short.
+  if (isSymbol && (a.length < 2 || AMBIGUOUS_SYMBOLS.has(a))) return;
+  const list = TICKER_ALIASES.get(ticker) ?? [];
+  if (!list.some((x) => x.toLowerCase() === lower)) list.push(a);
+  TICKER_ALIASES.set(ticker, list);
+  ALIAS_ENTRIES.push({ alias: a, ticker, isSymbol });
+}
+
+try {
+  const mapRows = parseCsv(readFileSync(TICKER_MAP_PATH, 'utf8').replace(/^\uFEFF/, ''));
+  for (const row of mapRows.slice(1)) {
+    const ticker = (row[0] ?? '').trim().toUpperCase();
+    if (!ticker || ticker === 'TICKER') continue;
+    addTickerAlias(ticker, ticker); // the symbol itself
+    const company = (row[1] ?? '').trim();
+    if (company) addTickerAlias(ticker, company);
+    for (const a of (row[2] ?? '').split('|')) addTickerAlias(ticker, a);
+  }
+  console.log(`[info] ticker map: ${TICKER_MAP_PATH} (${TICKER_ALIASES.size} tickers)`);
+} catch {
+  console.log(`[info] ticker map: ${TICKER_MAP_PATH} not found — using LLM only`);
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/* Underscores in the dump replace punctuation ("Nvidia_" = "Nvidia's"); treat
+ * them as separators. Alphanumeric lookarounds + optional possessive 's make
+ * "Nvidias", "Dells", "Alphabet_" all match their company alias. */
+const normalizeForMatch = (s) => s.replace(/_/g, ' ').replace(/['’]/g, '');
+
+function aliasRegex(alias, isSymbol) {
+  const a = normalizeForMatch(alias);
+  const caseSensitive = isSymbol || COMMON_WORD_ALIASES.has(alias.toLowerCase());
+  return new RegExp(
+    `(?<![A-Za-z0-9])${escapeRe(a)}s?(?![A-Za-z0-9])`,
+    caseSensitive ? '' : 'i',
+  );
+}
+
+/** All tickers whose company alias (or uppercase symbol) appears in headline. */
+function findMappedTickers(headline) {
+  const h = normalizeForMatch(headline);
+  const found = [];
+  for (const e of ALIAS_ENTRIES) {
+    const m = aliasRegex(e.alias, e.isSymbol).exec(h);
+    if (!m) continue;
+    // "Strategy" is also an ordinary word: only treat it as MicroStrategy at
+    // the start of the headline or after "Saylor('s)".
+    if (e.alias.toLowerCase() === 'strategy') {
+      const before = h.slice(0, m.index);
+      if (m.index !== 0 && !/saylor['’]?s?\s*$/i.test(before)) continue;
+    }
+    // "NYT" at the end after a colon/dash is a source attribution, not the subject.
+    if (e.isSymbol && e.alias === 'NYT') {
+      const before = h.slice(0, m.index);
+      if (/[:—-]\s*$/.test(before) && h.slice(m.index).trim().length <= 5) continue;
+    }
+    found.push({ ticker: e.ticker, index: m.index });
+  }
+  found.sort((a, b) => a.index - b.index);
+  const seen = new Set();
+  const out = [];
+  for (const f of found) {
+    if (!seen.has(f.ticker)) {
+      seen.add(f.ticker);
+      out.push(f.ticker);
+    }
+  }
+  return out;
+}
+
+/** Deterministic ticker decision: mapping fills gaps/corrects bad LLM hits,
+ *  but never replaces a valid LLM ticker that is simply not in the map. */
+function applyTickerMapping(headline, symbol) {
+  const mapped = findMappedTickers(headline);
+  const sym = symbol || '0';
+  if (sym !== '0') {
+    if (mapped.includes(sym)) return sym;
+    const aliases = TICKER_ALIASES.get(sym);
+    if (!aliases) return sym; // ticker unknown to map: trust evidence-validated LLM
+    const h = normalizeForMatch(headline);
+    const mentioned = aliases.some((a) => aliasRegex(a, false).test(h));
+    if (mentioned) return sym;
+    // Known ticker whose company names are all absent -> reject; use mapping.
+    return mapped[0] ?? '0';
+  }
+  return mapped[0] ?? '0';
 }
 
 /**
@@ -839,20 +1019,39 @@ if (pending.length === 0) {
       // Build payload with clear delimiters: <n>|<headline>
       const payload = batch.map((i) => `${i + 1}|${newsOf(dataRows[i])}`).join('\n');
 
+      /* Symbol pass runs in smaller sub-batches (per-headline attention);
+       * chunks keep the GLOBAL line numbers so results merge into one map. */
+      const symbolChunks = [];
+      for (let c = 0; c < batch.length; c += SYMBOL_BATCH_SIZE) {
+        symbolChunks.push(batch.slice(c, c + SYMBOL_BATCH_SIZE));
+      }
+      const symParsed = new Map();
+      const mergeSym = (text) => {
+        for (const [k, v] of parseBatchSymOutput(text)) symParsed.set(k, v);
+      };
+      const chunkPayload = (chunk) =>
+        chunk.map((i) => `${i + 1}|${newsOf(dataRows[i])}`).join('\n');
+
       let parsed;
       let debugRaw = '';
       if (isSymbolsOnly) {
-        const raw = await callLlm(payload, 'batch_sym');
-        debugRaw = raw;
-        parsed = parseBatchSymOutput(raw);
+        const parts = await Promise.all(
+          symbolChunks.map((chunk) => callLlm(chunkPayload(chunk), 'batch_sym')),
+        );
+        debugRaw = parts[0] ?? '';
+        for (const p of parts) mergeSym(p);
+        parsed = symParsed;
         for (const i of batch) {
-          const hit = parsed.get(i + 1);
+          const hit = symParsed.get(i + 1);
           const rec = {
             i,
             id: idOf(dataRows[i]),
             v: PROMPT_VERSION,
             sentiment: '0',
-            symbol: hit?.symbol ?? '0',
+            symbol: applyTickerMapping(
+              newsOf(dataRows[i]),
+              validateSymbol(newsOf(dataRows[i]), hit?.symbol, hit?.evidence),
+            ),
             miss: !hit,
           };
           done.set(rec.id, rec);
@@ -862,13 +1061,13 @@ if (pending.length === 0) {
         // Two separate passes: sentiment and ticker extraction. One combined
         // call leaked tickers between headlines in a batch (e.g. NVDA on an
         // oil headline) and returned NULL for obvious company names.
-        const [sentRaw, symRaw] = await Promise.all([
+        const [sentRaw, ...symParts] = await Promise.all([
           callLlm(payload, 'batch_sent'),
-          callLlm(payload, 'batch_sym'),
+          ...symbolChunks.map((chunk) => callLlm(chunkPayload(chunk), 'batch_sym')),
         ]);
         debugRaw = sentRaw;
+        for (const p of symParts) mergeSym(p);
         const sentParsed = parseSentBatchOutput(sentRaw);
-        const symParsed = parseBatchSymOutput(symRaw);
         parsed = sentParsed;
         for (const i of batch) {
           const sentHit = sentParsed.get(i + 1);
@@ -878,7 +1077,10 @@ if (pending.length === 0) {
             id: idOf(dataRows[i]),
             v: PROMPT_VERSION,
             sentiment: applySentimentGuardrails(newsOf(dataRows[i]), sentHit?.sentiment ?? '0'),
-            symbol: symHit?.symbol ?? '0',
+            symbol: applyTickerMapping(
+              newsOf(dataRows[i]),
+              validateSymbol(newsOf(dataRows[i]), symHit?.symbol, symHit?.evidence),
+            ),
             miss: !sentHit,
           };
           done.set(rec.id, rec);
@@ -991,7 +1193,8 @@ const results = dataRows.map((r, i) => {
     sentiment: isSymbolsOnly
       ? '0'
       : applySentimentGuardrails(headline, rec?.sentiment ?? '0'),
-    symbol: rec?.symbol ?? '0',
+    // Mapping applied here too so cached results get the deterministic fix.
+    symbol: applyTickerMapping(headline, rec?.symbol ?? '0'),
   };
 });
 
