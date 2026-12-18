@@ -31,6 +31,12 @@ if [[ -n "$2" ]]; then
 	EXSQL="${EXSQL} WHERE $2"
 fi
 
+# dump not processed news
+if [[ $# -eq 0 ]]; then
+	EXSQL='SELECT idns,news FROM newsdepot WHERE baro is null'
+	EXCSV='_newsdumpt.csv'
+fi
+
 [[ -f ${EXCSV} ]] && rm -rf ${EXCSV}
 
 echo -e "${BLU}export news $(date)${NCL}\n"
