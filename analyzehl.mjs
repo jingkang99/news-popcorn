@@ -15,7 +15,7 @@
  * Options:
  *   --input <path>        Input CSV file (default: _newsdumpt.csv)
  *   --out-txt <path>      Output space-separated file (default: _news_sentiment.txt)
- *   --out-sql <path>      Output SQL update file (default: _news_updates.sql)
+ *   --out-sql <path>      Output SQL update file (default: _newsupdat.sql)
  *   --gemini              Use Google Gemini API (requires GEMINI_API_KEY or GOOGLE_API_KEY)
  *   --local               Force local OpenAI-compatible LLAMA_API_URL
  *   --model <name>        Model name (Gemini default: gemini-2.5-flash)
@@ -36,7 +36,7 @@ import { createWriteStream, existsSync, readFileSync, writeFileSync } from 'node
 
 const DEFAULT_INPUT = '_newsdumpt.csv';
 const DEFAULT_OUT_TXT = '_news_sentiment.txt';
-const DEFAULT_OUT_SQL = '_news_updates.sql';
+const DEFAULT_OUT_SQL = '_newsupdat.sql';
 const PROMPT_VERSION = 'v1';
 
 // Unicode Unit Separator (U+241F) and bracketed index markers avoid collision
