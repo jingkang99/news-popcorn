@@ -13,7 +13,7 @@ NCL='\e[0m'
 
 CONDT="${1:-news}"
 
-SQLDB=/opt/trailbase/traildepot/data/main.db
+SQLDB="${SQLDB:-/opt/trailbase/traildepot/data/main.db}"
 EXCSV="_newsdumpt.csv"
 EXSQL="SELECT idns, news FROM newsdepot"
 
