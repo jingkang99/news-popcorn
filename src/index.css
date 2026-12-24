@@ -295,6 +295,40 @@ body {
     0 4px 10px rgba(166, 180, 200, 0.4);
 }
 
+/* Stock ticker badge, shown left of the sentiment icon. A fixed-width slot
+   keeps every ticker aligned in the same column; empty slots preserve the
+   alignment on rows without a ticker or sentiment icon. */
+.neu-ticker-slot {
+  display: inline-flex;
+  width: 3.625rem;
+  height: 1.75rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+.neu-ticker {
+  display: inline-flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.3rem;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 0.45rem;
+  background: linear-gradient(145deg, #f8fafc, #e7ecf3);
+  color: #2563eb;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow:
+    2px 2px 5px rgba(166, 180, 200, 0.55),
+    -2px -2px 5px rgba(255, 255, 255, 0.9);
+}
+
 /* Small pill control (pagination buttons, sign out) */
 .neu-chip {
   border: none;
@@ -344,8 +378,8 @@ body {
   border-radius: 0.7rem;
   background: var(--neu-bg);
   color: #4b5563;
-  /* roomier pills; width set per-button via --segbtn-w */
-  width: var(--segbtn-w, 5rem);
+  /* compact pills; width set per-button via --segbtn-w */
+  width: var(--segbtn-w, 3.5rem);
   padding: 0.45rem 0;
   font-size: 0.85rem;
   font-weight: 600;

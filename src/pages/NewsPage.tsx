@@ -37,13 +37,20 @@ function getLocalToday(): string {
   return `${year}-${month}-${day}`;
 }
 
+/** Uppercase ticker label; null when a record has no usable ticker. */
+function getTickerLabel(tick: NewsRecord['tick']): string | null {
+  const label = tick?.trim();
+  if (!label || label.toUpperCase() === 'NULL') return null;
+  return label.toUpperCase();
+}
+
 const MOCK_RECORDS: NewsRecord[] = [
-  { id: 2921, idns: 'b63903072', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Elon Musk Just Put a One-Week Clock on His SpaceX Giveaway: Be Sure to Claim Your Childs Account' },
-  { id: 2920, idns: 'b63903093', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Vindication’: Elon Musk Reacts as Todd Blanche Finds No Evidence’ Nvidia Broke Criminal Law' },
-  { id: 2919, idns: 'b63903143', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Is Your Debit Card Safe From Fraud? Thieves Charged $30K to Dave Ramseys Wifes Card' },
-  { id: 2918, idns: 'b63903194', pubs: 'benzinga', pubt: '2026-12-06 21:06:33', news: 'Trumps Arch Could Be Paid for With TikTok Settlement Money and DOJ Says Its a Public Gift' },
-  { id: 2917, idns: 'b63903211', pubs: 'benzinga', pubt: '2026-12-06 20:58:12', news: 'Fed Minutes Signal Patience on Rate Cuts as Inflation Cools Toward 2.4 Percent' },
-  { id: 2916, idns: 'b63903245', pubs: 'benzinga', pubt: '2026-12-06 20:51:47', news: 'Oil Slips Below 68 Dollars on Surprising Inventory Build, Trimmers Watch Closely' },
+  { id: 2921, idns: 'b63903072', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Elon Musk Just Put a One-Week Clock on His SpaceX Giveaway: Be Sure to Claim Your Childs Account', baro: 1, tick: 'TSLA' },
+  { id: 2920, idns: 'b63903093', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Vindication’: Elon Musk Reacts as Todd Blanche Finds No Evidence’ Nvidia Broke Criminal Law', baro: -1, tick: 'NVDA' },
+  { id: 2919, idns: 'b63903143', pubs: 'benzinga', pubt: '2026-12-06 21:00:33', news: 'Is Your Debit Card Safe From Fraud? Thieves Charged $30K to Dave Ramseys Wifes Card', baro: -1, tick: 'DAVE' },
+  { id: 2918, idns: 'b63903194', pubs: 'benzinga', pubt: '2026-12-06 21:06:33', news: 'Trumps Arch Could Be Paid for With TikTok Settlement Money and DOJ Says Its a Public Gift', baro: 0, tick: null },
+  { id: 2917, idns: 'b63903211', pubs: 'benzinga', pubt: '2026-12-06 20:58:12', news: 'Fed Minutes Signal Patience on Rate Cuts as Inflation Cools Toward 2.4 Percent', baro: 1, tick: null },
+  { id: 2916, idns: 'b63903245', pubs: 'benzinga', pubt: '2026-12-06 20:51:47', news: 'Oil Slips Below 68 Dollars on Surprising Inventory Build, Trimmers Watch Closely', baro: 0, tick: 'XOM' },
 ];
 
 export function NewsPage() {
@@ -60,6 +67,8 @@ export function NewsPage() {
 
   /** Top-bar segmented filter: Today (default on login) / All / Stats */
   const [filter, setFilter] = useState<'today' | 'all' | 'stats'>('today');
+  /** Ticker toggle: when pressed, show only rows that have a stock ticker. */
+  const [tickerOnly, setTickerOnly] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
 
@@ -272,6 +281,12 @@ export function NewsPage() {
   const todayStr = getLocalToday();
   const sinceFilter = filter === 'today' ? todayStr : undefined;
 
+  // The Ticker toggle filters the already-loaded page without refetching.
+  // Keep each row's original index so zhTexts stays aligned with the item.
+  const visibleEntries = items
+    ?.map((item, index) => ({ item, index }))
+    .filter(({ item }) => !tickerOnly || getTickerLabel(item.tick) !== null);
+
   function goFirst() {
     cursorsRef.current = [''];
     void load(0, pageSize, sinceFilter);
@@ -289,23 +304,33 @@ export function NewsPage() {
           content frame (reference: themesberg neumorphism-ui panel).
           Generous inner padding so nothing hugs the edges. */}
       <div className="neu-panel mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col p-4 sm:p-6">
-        {/* Top bar. Desktop/tablet: three columns — brand left, filter group
+        {/* Top bar. Tablets/desktop: three columns — brand left, filter group
             dead-center, account right; the grid keeps the buttons on the
-            true horizontal middle. Phones: the six controls cannot share one
-            390px row, so the title takes its own line and the filters +
-            account sit together beneath it. */}
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4 max-sm:grid-cols-2 max-sm:gap-y-2">
-          <h1 className="font-display justify-self-start whitespace-nowrap text-lg uppercase tracking-wide text-[#374151] sm:text-2xl lg:text-3xl max-sm:col-span-2">
+            true horizontal middle. Narrow screens: brand + account share the
+            first line, and the filters get the full second line so all four
+            buttons + search fit without shrinking or overlapping. */}
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4 max-md:grid-cols-2 max-md:gap-y-2">
+          <h1 className="font-display justify-self-start whitespace-nowrap text-lg uppercase tracking-wide text-[#374151] sm:text-2xl lg:text-3xl max-md:order-1">
             JK Popcorn
           </h1>
 
-        {/* Filter buttons: Today / All / Stats + search icon — one horizontal
-            line, centered in the middle column. */}
+        {/* Filter buttons: Ticker toggle / Today / All / Stats + search icon —
+            one horizontal line, centered in the middle column. */}
         <div
-          className="flex shrink-0 items-center justify-center gap-2 sm:gap-4 lg:gap-7 max-sm:justify-start"
+          className="flex shrink-0 items-center justify-center gap-1.5 sm:gap-3 lg:gap-5 max-md:order-3 max-md:col-span-2"
           role="tablist"
           aria-label="Headline filters"
         >
+          <button
+            type="button"
+            aria-pressed={tickerOnly}
+            title={tickerOnly ? 'Show all headlines' : 'Show only headlines with a ticker'}
+            data-active={tickerOnly}
+            className="neu-segbtn"
+            onClick={() => setTickerOnly((v) => !v)}
+          >
+            Ticker
+          </button>
           <button
             type="button"
             role="tab"
@@ -360,7 +385,7 @@ export function NewsPage() {
           </button>
         </div>
 
-        <div className="flex min-w-0 shrink items-center justify-end gap-2 max-sm:gap-1">
+        <div className="flex min-w-0 shrink items-center justify-end gap-2 max-md:order-2 max-sm:gap-1">
           {user && (
             <span className="hidden max-w-40 truncate text-xs text-[var(--neu-label)] lg:inline">
               {user.account}
@@ -455,20 +480,23 @@ export function NewsPage() {
             </div>
           )}
 
-          {!loading && !error && items?.length === 0 && (
+          {!loading && !error && visibleEntries?.length === 0 && (
             <p className="py-10 text-center text-sm text-[var(--neu-label)]">
-              No headlines yet.
+              {tickerOnly && items && items.length > 0
+                ? 'No headlines with a ticker on this page.'
+                : 'No headlines yet.'}
             </p>
           )}
 
           {!loading &&
-            items?.map((item, index) => {
+            visibleEntries?.map(({ item, index }, visibleIndex) => {
               // First & last row of the page mark the page's time range:
               // newest (top) and oldest (bottom) publish times.
-              const showTime = index === 0 || index === items.length - 1;
+              const showTime = visibleIndex === 0 || visibleIndex === visibleEntries.length - 1;
+              const ticker = getTickerLabel(item.tick);
               return (
                 <article key={item.id} className="neu-item flex items-center gap-3">
-                  <p className="flex-1">
+                  <p className="min-w-0 flex-1">
                     {zh && zhTexts ? (zhTexts[index] ?? item.news) : item.news}
                     {showTime && (
                       <span className="ml-2 whitespace-nowrap text-xs text-indigo-600">
@@ -476,7 +504,17 @@ export function NewsPage() {
                       </span>
                     )}
                   </p>
-                  <SentimentIcon baro={item.baro} />
+                  {/* Right-hand columns have fixed widths so ticker badges
+                      (and sentiment icons) line up on every row, including
+                      rows where either one is absent. */}
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="neu-ticker-slot">
+                      {ticker && <span className="neu-ticker">{ticker}</span>}
+                    </span>
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center">
+                      <SentimentIcon baro={item.baro} />
+                    </span>
+                  </div>
                 </article>
               );
             })}
